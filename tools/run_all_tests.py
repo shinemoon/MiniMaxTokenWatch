@@ -19,6 +19,7 @@ SUITES = [
     ("几何量化检查", "layout_check.py", True),
     ("设置对话框", "settings_test.py", True),
     ("对话框重复打开", "dialog_reopen_test.py", True),
+    ("尺寸即时生效", "resize_react_test.py", True),
     ("集成测试", "integration_test.py", True),
     ("入口测试", "entry_test.py", True),
 ]

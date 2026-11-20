@@ -58,6 +58,8 @@ class BannerWindow(QWidget):
 
         self._dragging = False
         self._drag_offset = QPoint()
+        #: 是否已定位到屏幕上。定位前不做位置钳制（窗口还没位置）。
+        self._positioned = False
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -125,6 +127,16 @@ class BannerWindow(QWidget):
             self._bar_rects[kind] = (self._hit_pad + self._margin, y,
                                      self._bar_w, self._bar_h)
             y += self._bar_h + self._gap
+
+        # 尺寸变了就要重新钳制位置：变宽后右缘可能跑出屏幕，
+        # 用户只看到没变化的一小截，会误以为「宽度没生效」。
+        # 首次构造时窗口还没定位，跳过。
+        if getattr(self, "_positioned", False):
+            cx, cy = self._clamp_to_screen(self.x(), self.y())
+            if (cx, cy) != (self.x(), self.y()):
+                self.move(cx, cy)
+                # 位置被调整后要持久化，否则下次启动会恢复到旧位置
+                self.moved.emit(cx, cy)
 
     def _is_enabled(self, kind: str) -> bool:
         if kind == "interval":
@@ -303,22 +315,54 @@ class BannerWindow(QWidget):
 
     # ---------------- 位置 ----------------
 
+    def _clamp_to_screen(self, x: int, y: int):
+        """把窗口位置钳制到所在屏幕的可见范围内。
+
+        窗口尺寸变化后必须重新钳制：变宽时右缘会跑出屏幕，
+        用户只看到没变化的一小截，会误以为「宽度没生效」。
+
+        语义是「窗口**完整可见**」—— 注意 ``availableGeometry().right()``
+        是开区间上界（等于 left + width），不能直接拿来减边距，
+        否则仍会允许右缘出界。
+
+        以窗口**中心点**所在的屏幕为准 —— 这样多屏场景下
+        拖到副屏的窗口不会因为主屏钳制而被拽回来。
+        """
+        screen = QApplication.screenAt(QPoint(x + self.width() // 2,
+                                               y + self.height() // 2))
+        if screen is None:
+            screen = QApplication.primaryScreen()
+        if screen is None:
+            return x, y
+        geo = screen.availableGeometry()
+        w, h = self.width(), self.height()
+
+        # 窗口比屏幕还宽/高时无法完整可见，此时只保证左上角在屏内
+        if w >= geo.width():
+            x = geo.left()
+        else:
+            # 语义是「完整可见」：进度条变宽后若右缘出界，
+            # 用户只看到没变化的一小截，会误以为「宽度没生效」。
+            x = max(geo.left(), min(x, geo.right() - w))
+        if h >= geo.height():
+            y = geo.top()
+        else:
+            y = max(geo.top(), min(y, geo.bottom() - h))
+        return x, y
+
     def restore_position(self, pos) -> None:
         """从配置恢复位置；无效时按主屏右下角排列。"""
         try:
             if pos and len(pos) == 2 and pos[0] is not None and pos[1] is not None:
                 x, y = int(pos[0]), int(pos[1])
-                screen = QApplication.screenAt(QPoint(x + 10, y + 10)) or \
-                    QApplication.primaryScreen()
-                if screen:
-                    geo = screen.availableGeometry()
-                    x = max(geo.left() - self.width() // 2, min(x, geo.right() - 40))
-                    y = max(geo.top(), min(y, geo.bottom() - self.height()))
-                    self.move(x, y)
-                    return
+                x, y = self._clamp_to_screen(x, y)
+                self.move(x, y)
+                self._positioned = True
+                return
         except (TypeError, ValueError):
             pass
         self._default_position()
+        self._positioned = True
 
     def _default_position(self) -> None:
         """默认位置：主屏右下角。"""
