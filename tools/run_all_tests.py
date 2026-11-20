@@ -22,6 +22,7 @@ SUITES = [
     ("尺寸即时生效", "resize_react_test.py", True),
     ("显示配置死区", "display_deadzone_test.py", True),
     ("极小 banner 渲染", "tiny_banner_render_test.py", True),
+    ("进度条语义与悬停", "bar_semantics_hover_test.py", True),
     ("集成测试", "integration_test.py", True),
     ("入口测试", "entry_test.py", True),
 ]

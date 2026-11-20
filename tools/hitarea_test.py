@@ -99,10 +99,15 @@ def main():
                                        QPoint(500 + bx2 + 50, 400 + hot_y2)))
     print(f"  [OK] 条形下方热区(y={hot_y2})同样可拖动")
 
-    # --- 4) tooltip 在悬停时给出完整信息 ---
+    # --- 4) tooltip 简化为两行：``5H: xx%, 2.1h`` ---
     tip = win.toolTip()
-    assert "已用" in tip and "剩余" in tip and "重置" in tip, tip
-    print("  [OK] 悬停提示信息完整")
+    lines = [ln for ln in tip.splitlines() if ln.strip()]
+    assert len(lines) == 2, f"提示应为两行: {tip!r}"
+    assert lines[0].startswith("5H:"), lines[0]
+    assert lines[1].startswith("1W:"), lines[1]
+    assert "%" in lines[0] and "%" in lines[1], tip
+    print("  [OK] 悬停提示为两行短格式")
+    print(f"       {lines[0]}  |  {lines[1]}")
 
     # --- 5) 命中区域随条高自适应：细条也有足够热区 ---
     cfg_thin = AppConfig.from_dict({"api_key": "k", "bar_height": 4, "hit_pad": 0})

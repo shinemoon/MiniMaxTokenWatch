@@ -126,23 +126,42 @@ def main():
     analyze(win, "正常", expect_color="#30a46c")
     print("  [OK] 正常状态几何正确")
 
-    # 满载：条宽应接近最大
+    # 额度充足：条应填满（满格=绿色=额度充足）
     snap_full = UsageSnapshot(
-        interval=WindowUsage("5h", "5 小时窗口", 100.0, 0.0, False, 1793900204091),
-        weekly=WindowUsage("7d", "每周窗口", 100.0, 0.0, False, 1794388698054),
+        interval=WindowUsage("5h", "5 小时窗口", 0.0, 100.0, False, 1793900204091),
+        weekly=WindowUsage("7d", "每周窗口", 0.0, 100.0, False, 1794388698054),
     )
     win = BannerWindow(cfg)
     win.update_usage(snap_full)
-    img = analyze(win, "满载", expect_color="#e5484d")
-    # 满载时第一条填充应延伸到接近右边距
+    img = analyze(win, "额度充足", expect_color="#30a46c")
+    # 额度充足时填充应从左端一直延伸到右端
     xs = [x for y in range(img.height()) for x in range(img.width())
           if (lambda c: c.alpha() > 200 and max(c.red(), c.green(), c.blue())
               - min(c.red(), c.green(), c.blue()) > 60)(img.pixelColor(x, y))]
     # 条形右端 = 左边距 + 条宽（热区内缩后的实际位置）
     bx, by, bw, bh = win._bar_rects[win._visible_kinds[0]]
     assert max(xs) >= bx + bw - 2, \
-        f"满载时条形未延伸到右端 (max={max(xs)}, 期望>={bx+bw-2})"
-    print(f"  [OK] 满载时条形延伸到右端 (x={max(xs)}, 条形右边界={bx+bw})")
+        f"额度充足时条形未延伸到右端 (max={max(xs)}, 期望>={bx+bw-2})"
+    assert min(xs) <= bx + 2, \
+        f"额度充足时条形未从左端填满 (min={min(xs)}, 期望<={bx+2})"
+    print(f"  [OK] 额度充足时整条填满 (x=[{min(xs)}, {max(xs)}], "
+          f"条形范围=[{bx}, {bx+bw-1}])")
+
+    # 额度耗尽：条应完全为空（空=0%）
+    snap_empty = UsageSnapshot(
+        interval=WindowUsage("5h", "5 小时窗口", 100.0, 0.0, False, 1793900204091),
+        weekly=WindowUsage("7d", "每周窗口", 100.0, 0.0, False, 1794388698054),
+    )
+    win_e = BannerWindow(cfg)
+    win_e.update_usage(snap_empty)
+    win_e.repaint()
+    img_e = render(win_e)
+    colored_e = [x for y in range(img_e.height()) for x in range(img_e.width())
+                 if (lambda c: c.alpha() > 200 and max(c.red(), c.green(), c.blue())
+                     - min(c.red(), c.green(), c.blue()) > 60)(img_e.pixelColor(x, y))]
+    assert not colored_e, \
+        f"额度耗尽时条应为空，但仍有 {len(colored_e)} 个彩色像素"
+    print("  [OK] 额度耗尽时条完全为空（空=0%）")
 
     # 只显示一条
     cfg_one = AppConfig.from_dict({"api_key": "k", "show_weekly_bar": False})

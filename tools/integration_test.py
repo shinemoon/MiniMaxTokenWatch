@@ -7,6 +7,7 @@
 """
 
 import os
+import time
 import sys
 import tempfile
 
@@ -85,19 +86,29 @@ def main():
     print("  [OK] 恢复两条后高度复原")
 
     # 8) 悬停提示内容
+    # reset_at 用「相对当前时间」构造，避免固定时间戳过期导致
+    # 倒计时退化成 "<1m" 而测不到单位格式
+    now_ms = int(time.time() * 1000)
     snap = UsageSnapshot(
-        interval=WindowUsage("5h", "5 小时窗口", 19.0, 81.0, False, 1793900204091),
-        weekly=WindowUsage("7d", "每周窗口", 29.0, 71.0, False, 1794388698054),
+        interval=WindowUsage("5h", "5 小时窗口", 19.0, 81.0, False,
+                             now_ms + int(2.1 * 3600_000)),
+        weekly=WindowUsage("7d", "每周窗口", 29.0, 71.0, False,
+                           now_ms + int(3.2 * 24 * 3600_000)),
     )
     ctrl.banners.update_usage(snap)
     tip = w.toolTip()
-    assert "5 小时窗口" in tip, tip
-    assert "每周窗口" in tip, tip
-    assert "已用 19%" in tip, tip
-    assert "剩余 81%" in tip, tip
-    assert "重置" in tip, tip
-    print("  [OK] 悬停提示包含窗口名/已用/剩余/重置时间")
-    print(f"       提示首行: {tip.splitlines()[0]}")
+    # 提示简化为两行短格式：``5H: 81%, 2.1h`` / ``1W: 71%, 3.2d``
+    lines = [ln for ln in tip.splitlines() if ln.strip()]
+    assert len(lines) == 2, f"提示应为两行: {tip!r}"
+    assert lines[0].startswith("5H:"), lines[0]
+    assert lines[1].startswith("1W:"), lines[1]
+    assert "81%" in lines[0], lines[0]
+    assert "71%" in lines[1], lines[1]
+    # 时间单位：5 小时窗口用 h，每周窗口用 d
+    assert lines[0].endswith("h") or lines[0].endswith("m"), lines[0]
+    assert lines[1].endswith("d") or lines[1].endswith("h"), lines[1]
+    print("  [OK] 悬停提示为两行短格式 (5H/1W + 百分比 + 倒计时)")
+    print(f"       {lines[0]}  |  {lines[1]}")
 
     # 9) 常驻界面不含文字：窗口 = 视觉层(边距*2 + 条高*N + 间距) + 上下热区
     expect_h = (w._margin * 2 + w._bar_h * 2 + w._gap) + w._hit_pad * 2

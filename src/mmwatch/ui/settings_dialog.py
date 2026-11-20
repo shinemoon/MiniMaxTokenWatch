@@ -126,8 +126,8 @@ class SettingsDialog(QDialog):
         form.addRow(self.ck_weekly)
 
         tip = QLabel(
-            "进度条本身即全部常驻信息。鼠标悬停在进度条上时，\n"
-            "会显示窗口名称、已用百分比、剩余百分比与重置倒计时。"
+            "进度条本身即全部常驻信息。满格代表额度充足，\n"
+            "消耗时从右向左变短；鼠标悬停可看到剩余百分比与重置倒计时。"
         )
         tip.setWordWrap(True)
         tip.setStyleSheet("color: #6B7280; font-size: 11px;")

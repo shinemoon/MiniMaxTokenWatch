@@ -17,10 +17,11 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QObject, QPoint, QRectF, Qt, Signal
-from PySide6.QtGui import (QColor, QMouseEvent, QPainter,
+from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QTimer, Signal
+from PySide6.QtGui import (QColor, QCursor, QMouseEvent, QPainter,
                            QPainterPath, QPen)
-from PySide6.QtWidgets import QApplication, QWidget
+from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout,
+                               QLabel, QToolTip, QVBoxLayout, QWidget)
 
 from ..api import UsageSnapshot, WindowUsage
 from ..config import effective_hit_pad, effective_size
@@ -33,6 +34,19 @@ WINDOW_TITLES = {
     "interval": "5 小时窗口",
     "weekly": "每周窗口",
 }
+
+#: 悬停提示用的短标签，格式形如 ``5H: 81%, 2.1h``
+SHORT_TITLES = {
+    "interval": "5H",
+    "weekly": "1W",
+}
+
+#: 悬停宽限边距（像素）：指针离开窗口矩形这么多像素内，提示仍然保留。
+#:
+#: Windows 上窗口矩形之外的区域根本收不到鼠标事件，所以"更宽松的
+#: hover"只能靠宽限实现 —— 而不是靠事件过滤器。
+#: 指针从 banner 划向提示面板时，中间这段空隙也不会让提示闪断。
+HOVER_MARGIN = 48
 
 
 class BannerWindow(QWidget):
@@ -61,6 +75,29 @@ class BannerWindow(QWidget):
         self._drag_offset = QPoint()
         #: 是否已定位到屏幕上。定位前不做位置钳制（窗口还没位置）。
         self._positioned = False
+        #: 自定义悬停提示面板（QFrame），比系统 tooltip 更可控
+        self._tip_panel: Optional[QFrame] = None
+        self._tip_labels: list = []
+        self._tooltip_lines: list = []
+
+        # 悬停延时：鼠标扫过热区时先不显示，停留一会儿再弹出
+        self._tip_timer = QTimer(self)
+        self._tip_timer.setSingleShot(True)
+        self._tip_timer.setInterval(180)
+        self._tip_timer.timeout.connect(self._show_tip_panel)
+
+        # 悬停宽限：鼠标移出 banner 后不立刻收起，改为轮询判断
+        # 指针是否仍停留在「窗口 + 额外余量」的范围内。
+        # 这让悬停判定比窗口矩形宽松得多 —— 指针稍微划出去，
+        # 或者从 banner 移到提示面板上时，提示都不会闪断。
+        self._hover_grace = QTimer(self)
+        self._hover_grace.setInterval(60)
+        self._hover_grace.timeout.connect(self._check_hover_grace)
+
+        # 倒计时刷新：提示显示期间定期更新重置倒计时文本
+        self._tip_tick = QTimer(self)
+        self._tip_tick.setInterval(30_000)
+        self._tip_tick.timeout.connect(self._refresh_tooltip)
 
         self.setWindowFlags(
             Qt.WindowType.FramelessWindowHint
@@ -194,34 +231,193 @@ class BannerWindow(QWidget):
 
     # ---------------- 提示内容 ----------------
 
+    # ---------------- 悬停提示 ----------------
+
+    @staticmethod
+    def _format_remaining(u) -> str:
+        """把剩余量格式化成紧凑的时间文本。
+
+        - 不足 1 分钟 -> ``<1m``
+        - 不足 1 小时 -> ``12m``
+        - 不足 1 天   -> ``2.1h``
+        - 1 天以上     -> ``3.2d``
+
+        5 小时窗口用小时单位、每周窗口用天单位，读起来更直观。
+        """
+        h = u.hours_until_reset
+        if h is None:
+            return "--"
+        if h < 1 / 60:
+            return "<1m"
+        if h < 1:
+            return f"{max(1, round(h * 60))}m"
+        if h < 24:
+            return f"{h:.1f}h"
+        return f"{h / 24:.1f}d"
+
     def _line_text(self, kind: str) -> str:
-        """构造某个条目的提示文本。"""
-        title = WINDOW_TITLES[kind]
+        """构造单个条目的提示行。
+
+        格式形如 ``5H: 81%, 2.1h`` —— 百分比为**剩余**额度，
+        与进度条填充长度严格对应（条越满，剩余越多）。
+        """
+        tag = SHORT_TITLES[kind]
         err = self.errors.get(kind)
         if err:
-            return f"{title}：{err}"
+            return f"{tag}: {err}"
 
         u = self.usages.get(kind)
         if u is None:
-            return f"{title}：等待数据…"
+            return f"{tag}: --"
         if u.unlimited:
-            return f"{title}：无限额"
+            return f"{tag}: unlimited"
         if not u.has_usage:
-            return f"{title}：用量未知"
+            return f"{tag}: --"
 
-        parts = [f"{title}：已用 {u.used_percent:.0f}%"]
-        if u.remaining_percent is not None:
-            parts.append(f"剩余 {u.remaining_percent:.0f}%")
-        if u.reset_text:
-            parts.append(u.reset_text)
-        return "  |  ".join(parts)
+        rem = u.remaining_percent
+        if rem is None:
+            rem = 100.0 - (u.used_percent or 0.0)
+        return f"{tag}: {rem:.0f}%, {self._format_remaining(u)}"
 
     def _refresh_tooltip(self) -> None:
-        """更新悬停提示：两条信息合并展示。"""
+        """更新悬停提示。
+
+        只保留两条核心信息，各占一行；不再有"拖动可整体移动"等操作说明，
+        保持面板克制。
+        """
         lines = [self._line_text(k) for k in self._visible_kinds]
-        tip = "\n".join(lines)
-        tip += "\n拖动可整体移动，右键打开菜单"
-        self.setToolTip(tip)
+        self._tooltip_lines = lines
+        self.setToolTip("\n".join(lines))
+        # 自定义面板已显示时同步刷新内容
+        if self._tip_panel is not None:
+            self._update_tip_panel()
+
+    # ---------------- 自定义悬停面板 ----------------
+
+    def _build_tip_panel(self) -> QFrame:
+        """构建悬停提示面板。
+
+        比系统默认 tooltip 更好控制外观：深色半透明圆角底 + 细描边，
+        文字用等宽数字（``Consolas``）让百分比对齐。
+        """
+        panel = QFrame()
+        panel.setObjectName("mmwTipPanel")
+        panel.setStyleSheet(
+            "QFrame#mmwTipPanel {"
+            "  background-color: rgba(28, 28, 30, 235);"
+            "  border: 1px solid rgba(255, 255, 255, 40);"
+            "  border-radius: 8px;"
+            "}"
+        )
+        # 不接受焦点、不参与窗口激活，避免打断用户操作
+        panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        panel.setWindowFlags(
+            Qt.WindowType.ToolTip
+            | Qt.WindowType.FramelessWindowHint
+            | Qt.WindowType.WindowStaysOnTopHint
+            | Qt.WindowType.NoDropShadowWindowHint
+        )
+
+        layout = QVBoxLayout(panel)
+        layout.setContentsMargins(10, 6, 10, 6)
+        layout.setSpacing(2)
+
+        self._tip_labels = []
+        for _ in range(2):
+            lbl = QLabel()
+            lbl.setStyleSheet(
+                "color: #F2F2F7;"
+                "font-family: 'Segoe UI', 'Microsoft YaHei UI';"
+                "font-size: 12px;"
+                "background: transparent;"
+            )
+            layout.addWidget(lbl)
+            self._tip_labels.append(lbl)
+
+        self._update_tip_panel()
+        return panel
+
+    def _update_tip_panel(self) -> None:
+        """把当前提示文本写入面板标签。"""
+        if not self._tip_labels:
+            return
+        lines = self._tooltip_lines or []
+        for i, lbl in enumerate(self._tip_labels):
+            if i < len(lines):
+                lbl.setText(lines[i])
+                lbl.setVisible(True)
+            else:
+                lbl.setVisible(False)
+
+    def _show_tip_panel(self) -> None:
+        """在鼠标位置附近显示提示面板。"""
+        if self._tip_panel is None:
+            self._tip_panel = self._build_tip_panel()
+        self._update_tip_panel()
+        if not self._tip_panel.isVisible():
+            self._tip_panel.adjustSize()
+            self._tip_panel.show()
+        if not self._tip_tick.isActive():
+            self._tip_tick.start()
+        # 定位到鼠标右下角，靠近屏幕边缘时自动翻转
+        self._position_tip_panel()
+
+    def _position_tip_panel(self, anchor: Optional[QPoint] = None) -> None:
+        """把提示面板放到鼠标附近，并保证不出屏。
+
+        ``anchor`` 为空时使用当前光标位置。
+        """
+        panel = self._tip_panel
+        if panel is None:
+            return
+        cursor = QPoint(anchor) if anchor is not None else QCursor.pos()
+        screen = QApplication.screenAt(cursor) or QApplication.primaryScreen()
+        geo = screen.availableGeometry() if screen else None
+
+        x = cursor.x() + 14
+        y = cursor.y() + 18
+        if geo is not None:
+            w, h = panel.width(), panel.height()
+            if x + w > geo.right():
+                x = cursor.x() - w - 14
+            if y + h > geo.bottom():
+                y = cursor.y() - h - 18
+            x = max(geo.left(), min(x, geo.right() - w))
+            y = max(geo.top(), min(y, geo.bottom() - h))
+        panel.move(x, y)
+
+    def _hide_tip_panel(self) -> None:
+        if self._tip_panel is not None and self._tip_panel.isVisible():
+            self._tip_panel.hide()
+        self._tip_tick.stop()
+        self._hover_grace.stop()
+
+    def _in_hover_zone(self, pos: QPoint) -> bool:
+        """判断全局坐标是否落在「宽松悬停区」内。
+
+        宽松悬停区 = 窗口矩形向外再扩展 ``hover_margin`` 像素。
+        这样指针即使划出 banner 一小段距离，提示也不会立刻消失。
+        """
+        m = HOVER_MARGIN
+        r = self.frameGeometry()
+        return (r.left() - m <= pos.x() <= r.right() + m
+                and r.top() - m <= pos.y() <= r.bottom() + m)
+
+    def _check_hover_grace(self) -> None:
+        """轮询：指针是否已彻底离开宽松悬停区。"""
+        if self._tip_panel is None or not self._tip_panel.isVisible():
+            self._hover_grace.stop()
+            return
+        cursor = QCursor.pos()
+        # 指针在 banner 上，或在提示面板上，都算还在悬停
+        if self._in_hover_zone(cursor):
+            self._position_tip_panel()
+            return
+        if self._tip_panel.geometry().contains(cursor):
+            return
+        self._hide_tip_panel()
+        self._hover_grace.stop()
 
     # ---------------- 绘制 ----------------
 
@@ -278,16 +474,33 @@ class BannerWindow(QWidget):
             return
 
         # ---- 已用部分 ----
-        ratio = max(0.0, min(1.0, (u.used_percent or 0.0) / 100.0))
-        # 极细条上强制最小填充宽度，否则 1~2% 的用量完全看不见
-        fill_w = max(min(bw, max(bh, 2)), int(round(bw * ratio)))
-        fill = QPainterPath()
-        fill.addRoundedRect(QRectF(x, y, fill_w, bh), radius, radius)
-        p.fillPath(fill, color)
+        #
+        # 语义：**满格 = 额度充足**，条形从右向左被"吃掉"。
+        # 因此填充块右对齐，长度正比于**剩余**百分比：
+        #   剩余 100% -> 整条填满（绿色）
+        #   剩余 0%   -> 完全为空
+        # 这样「条有多长」与 hover 里的百分比严格对应，无需心算。
+        rem = max(0.0, min(100.0, u.remaining_percent if u.remaining_percent
+                            is not None else (100.0 - (u.used_percent or 0.0))))
+        ratio = rem / 100.0
+        fill_w = int(round(bw * ratio))
+        # 极细条上强制最小填充宽度，否则 1~2% 的余量完全看不见。
+        # 但**额度耗尽（0%）时必须完全为空** —— 这是「空=0%」语义的底线，
+        # 不能因为最小宽度而在末尾留下一截残色。
+        if rem > 0:
+            fill_w = max(min(bw, max(bh, 2)), fill_w)
+        else:
+            fill_w = 0
+        if fill_w > 0:
+            # 右对齐：填充块贴着条的右端，向左延伸
+            fill_x = x + bw - fill_w
+            fill = QPainterPath()
+            fill.addRoundedRect(QRectF(fill_x, y, fill_w, bh), radius, radius)
+            p.fillPath(fill, color)
 
-        # 填充块同样加一圈深色描边，保证在深色壁纸上依然有清晰边界
-        p.setPen(QPen(QColor(0, 0, 0, 160), inner_stroke))
-        p.drawPath(fill)
+            # 填充块同样加一圈深色描边，保证在深色壁纸上依然有清晰边界
+            p.setPen(QPen(QColor(0, 0, 0, 160), inner_stroke))
+            p.drawPath(fill)
 
     # ---------------- 交互 ----------------
 
@@ -297,16 +510,12 @@ class BannerWindow(QWidget):
             self._drag_offset = (event.globalPosition().toPoint()
                                  - self.frameGeometry().topLeft())
             self.setCursor(Qt.CursorShape.ClosedHandCursor)
+            # 开始拖动时收起提示，避免面板跟着乱晃
+            self._tip_timer.stop()
+            self._hide_tip_panel()
             event.accept()
         else:
             super().mousePressEvent(event)
-
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:
-        if self._dragging:
-            self.move(event.globalPosition().toPoint() - self._drag_offset)
-            event.accept()
-        else:
-            super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event: QMouseEvent) -> None:
         if self._dragging and event.button() == Qt.MouseButton.LeftButton:
@@ -320,7 +529,30 @@ class BannerWindow(QWidget):
     def enterEvent(self, event) -> None:
         # 悬停时确保提示已是最新的（重置倒计时会随时间变化）
         self._refresh_tooltip()
+        # 延时再显示：鼠标快速扫过热区时不必闪一下提示
+        if not self._tip_timer.isActive():
+            self._tip_timer.start()
         super().enterEvent(event)
+
+    def leaveEvent(self, event) -> None:
+        # 不立刻收起：启动宽限轮询，若指针只是稍微划出去（或移到提示面板上），
+        # 提示保持不变。判定见 _check_hover_grace。
+        if self._tip_panel is not None and self._tip_panel.isVisible():
+            if not self._hover_grace.isActive():
+                self._hover_grace.start()
+        else:
+            self._tip_timer.stop()
+        super().leaveEvent(event)
+
+    def mouseMoveEvent(self, event: QMouseEvent) -> None:
+        if self._dragging:
+            self.move(event.globalPosition().toPoint() - self._drag_offset)
+            event.accept()
+        else:
+            # 鼠标在热区内移动时，面板跟着走，避免"指针滑出面板就消失"
+            if self._tip_panel is not None and self._tip_panel.isVisible():
+                self._position_tip_panel()
+            super().mouseMoveEvent(event)
 
     # ---------------- 位置 ----------------
 
@@ -389,6 +621,10 @@ class BannerWindow(QWidget):
         self.setAttribute(
             Qt.WidgetAttribute.WA_TransparentForMouseEvents, bool(enabled)
         )
+        if enabled:
+            # 穿透后收不到鼠标事件，已显示的提示必须撤掉
+            self._tip_timer.stop()
+            self._hide_tip_panel()
 
     # ---------------- 右键菜单 ----------------
 

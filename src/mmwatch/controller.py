@@ -370,11 +370,18 @@ class Controller(QObject):
             self._last_reset_at[kind] = w.reset_at
 
     def _update_tooltip(self, snap: UsageSnapshot) -> None:
+        """更新托盘提示。
+
+        与 banner 的悬停提示保持同一套语义与格式（剩余额度 + 倒计时）。
+        """
         parts = []
-        if snap.interval and snap.interval.has_usage:
-            parts.append(f"5h 已用 {snap.interval.used_percent:.0f}%")
-        if snap.weekly and snap.weekly.has_usage:
-            parts.append(f"7d 已用 {snap.weekly.used_percent:.0f}%")
+        for tag, u in (("5H", snap.interval), ("1W", snap.weekly)):
+            if u is None or not u.has_usage:
+                continue
+            rem = u.remaining_percent
+            if rem is None:
+                rem = 100.0 - (u.used_percent or 0.0)
+            parts.append(f"{tag}: {rem:.0f}%")
         text = "MiniMax Token 用量"
         if parts:
             text += " — " + " / ".join(parts)
