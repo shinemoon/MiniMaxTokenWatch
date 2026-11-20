@@ -63,7 +63,25 @@ DEFAULTS: Dict[str, Any] = {
 
     # --- 内部 ---
     "window_geometry": {},       # 保留兼容字段
+
+    # --- 配置格式版本 ---
+    # 用于区分「旧版本写出的配置」与「用户明确设置过的值」。
+    # 旧版本默认条高只有 6px，无底板形态下过细、几乎不可命中，
+    # 因此对旧配置统一提升到 10；但新版本允许用户主动把条高调到 4~7，
+    # 这时不能再改回去，否则用户设置会被悄悄吃掉。
+    "config_version": 2,
 }
+
+#: 当前配置格式版本
+CONFIG_VERSION = 2
+
+#: 进度条渲染的硬下限：即使「基础值 × 缩放」小于此值，也会被钳制到此处
+MIN_BAR_WIDTH = 60
+MIN_BAR_HEIGHT = 6
+
+#: 整体缩放的取值范围
+MIN_SCALE = 0.6
+MAX_SCALE = 2.0
 
 #: 已废弃的配置键。加载时清除，避免配置文件里堆积无效字段。
 DEPRECATED_KEYS = (
@@ -128,6 +146,40 @@ class AppConfig:
         return AppConfig.from_dict(data)
 
 
+def effective_size(cfg) -> tuple[int, int]:
+    """计算进度条**实际生效**的宽高（像素）。
+
+    界面上填写的是「基础值」，真正画出来的是：
+
+        有效宽 = max(MIN_BAR_WIDTH,  int(bar_width  × scale))
+        有效高 = max(MIN_BAR_HEIGHT, int(bar_height × scale))
+
+    这层乘算与钳制如果不在界面上显式呈现，用户会遇到一个非常难自查的
+    现象：把「进度条宽度」从 80 调到 100，界面数值明明变了，
+    屏幕上的条却纹丝不动 —— 因为 80×0.6=48 与 100×0.6=60 都被钳到下限 60。
+    经验上这会被判定成「设置根本没保存」。
+
+    所以渲染层与设置界面必须共用这一个函数，保证两边算式永远一致。
+
+    返回 (有效宽, 有效高)。
+    """
+    scale = max(MIN_SCALE, float(getattr(cfg, "scale", 1.0) or 1.0))
+    bar_w = max(MIN_BAR_WIDTH, int(int(getattr(cfg, "bar_width", 220)) * scale))
+    bar_h = max(MIN_BAR_HEIGHT, int(int(getattr(cfg, "bar_height", 10)) * scale))
+    return bar_w, bar_h
+
+
+def effective_hit_pad(cfg, bar_h: int) -> int:
+    """计算鼠标热区边距的实际生效值。
+
+    热区为 0 时按条高自动推算，保证细条也有足够的可点区域。
+    """
+    configured = int(getattr(cfg, "hit_pad", 0) or 0)
+    if configured > 0:
+        return configured
+    return max(8, int(round(bar_h * 1.6)))
+
+
 class ConfigStore:
     """配置文件的加载 / 保存，带内存缓存与脏标记。"""
 
@@ -155,20 +207,31 @@ class ConfigStore:
                     merged = dict(DEFAULTS)
                     merged.update(loaded)
                     self._data = merged
-                    self._migrate()
+                    # 版本判定必须用**文件里的原始值**：DEFAULTS 自带
+                    # config_version=2，合并后旧配置也会看起来像新版，
+                    # 导致旧配置永远不走迁移。
+                    self._migrate(loaded.get("config_version"))
         except (OSError, ValueError):
             # 配置损坏时回落到默认值，不让程序因配置问题无法启动
             self._data = dict(DEFAULTS)
         self._cfg = AppConfig.from_dict(self._data)
         return self._cfg
 
-    def _migrate(self) -> None:
+    def _migrate(self, raw_version=None) -> None:
         """迁移旧配置并清除已废弃字段。
 
         1. 旧版两条进度条各自有位置（pos_interval / pos_weekly），
            新版合并为一个窗口（pos_bars）——迁移时取 5 小时窗口的位置，
            让升级后进度条仍停留在用户熟悉的地方。
         2. 清除 DEPRECATED_KEYS 中列出的失效字段。
+        3. **条高迁移**：早期版本默认条高只有 6px，无底板形态下过细、
+           几乎不可命中，因此对旧配置统一提升到 10。
+
+           注意：这条迁移**只能作用于旧版本写出的配置**。新版本允许用户
+           主动把条高调到 4~7；若无条件提升，用户设成 6 后重启就被改回 10，
+           表现为「改了不生效、再次打开仍是老值」。
+           因此用 config_version 判定：只有配置里没有版本标记
+           （即旧版本写出的）才做提升。
         """
         # --- 位置迁移 ---
         bars = self._data.get("pos_bars")
@@ -181,12 +244,18 @@ class ConfigStore:
         for k in DEPRECATED_KEYS:
             self._data.pop(k, None)
 
-        # --- 条高迁移 ---
-        # 早期版本默认条高 6px，无底板形态下过细、几乎不可命中。
-        # 对旧的细条配置统一提升到新默认值。
-        bh = self._data.get("bar_height")
-        if isinstance(bh, (int, float)) and bh < 8:
-            self._data["bar_height"] = DEFAULTS["bar_height"]
+        # --- 条高迁移（仅对旧版本配置生效）---
+        # 用文件里的原始版本号判定，而不是合并后的 self._data：
+        # DEFAULTS 自带 config_version=2，合并后旧配置也会被视为新版。
+        is_legacy = (not isinstance(raw_version, int)
+                     or raw_version < CONFIG_VERSION)
+        if is_legacy:
+            bh = self._data.get("bar_height")
+            if isinstance(bh, (int, float)) and bh < 8:
+                self._data["bar_height"] = DEFAULTS["bar_height"]
+
+        # 标记为当前版本，后续启动不再重复迁移
+        self._data["config_version"] = CONFIG_VERSION
 
     def save(self) -> bool:
         """原子写入配置。返回是否成功。"""

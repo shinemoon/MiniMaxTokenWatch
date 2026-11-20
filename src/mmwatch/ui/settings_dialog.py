@@ -13,6 +13,7 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from .. import autostart
+from ..config import (MAX_SCALE, MIN_SCALE, effective_hit_pad, effective_size)
 
 
 class SettingsDialog(QDialog):
@@ -130,9 +131,12 @@ class SettingsDialog(QDialog):
         form.addRow(tip)
 
         self.sp_scale = QDoubleSpinBox()
-        self.sp_scale.setRange(0.6, 2.0)
+        self.sp_scale.setRange(MIN_SCALE, MAX_SCALE)
         self.sp_scale.setSingleStep(0.1)
         self.sp_scale.setSuffix(" ×")
+        self.sp_scale.setToolTip(
+            "对下面几项统一乘算。\n"
+            "例如缩放 0.6 × 时，宽度 200 的条实际只有 120 px。")
         form.addRow("整体缩放", self.sp_scale)
 
         self.sp_bar_w = QSpinBox()
@@ -150,8 +154,22 @@ class SettingsDialog(QDialog):
         self.sp_hit_pad.setSuffix(" px")
         self.sp_hit_pad.setToolTip(
             "鼠标可命中范围在进度条之外的额外边距。\n"
-            "热区完全透明，不影响外观，仅让悬停与拖动更容易。")
+            "热区完全透明，不影响外观，仅让悬停与拖动更容易。\n"
+            "填 0 表示按条高自动推算。")
         form.addRow("鼠标热区边距", self.sp_hit_pad)
+
+        # ---- 实际生效值实时预览 ----
+        # 关键：宽度/高度/热区在配置里是「基础值」，屏幕上真正画出来的是
+        # 「基础值 × 缩放」并被钳制到下限后的结果。不把实际生效值摆出来，
+        # 用户改了数值却看不到任何变化，会误判成「设置没保存」。
+        self.lbl_effective = QLabel()
+        self.lbl_effective.setWordWrap(True)
+        self.lbl_effective.setStyleSheet(
+            "color: #6B7280; font-size: 11px; padding: 4px 0;")
+        form.addRow("实际生效", self.lbl_effective)
+
+        for w in (self.sp_scale, self.sp_bar_w, self.sp_bar_h, self.sp_hit_pad):
+            w.valueChanged.connect(self._refresh_effective)
 
         self.ck_on_top = QCheckBox("始终置顶")
         form.addRow(self.ck_on_top)
@@ -216,6 +234,57 @@ class SettingsDialog(QDialog):
         form.addRow(holder)
         return page
 
+    # ---------------- 生效值预览 ----------------
+
+    def _current_size(self) -> tuple[int, int]:
+        """按界面当前填写的值计算实际生效的宽高。
+
+        这里刻意**不读** self.cfg，而是按控件实时值算，
+        这样用户改数字的瞬间就能看到生效结果。
+        """
+        scale = max(MIN_SCALE, float(self.sp_scale.value()))
+        bar_w = max(60, int(int(self.sp_bar_w.value()) * scale))
+        bar_h = max(6, int(int(self.sp_bar_h.value()) * scale))
+        return bar_w, bar_h
+
+    def _refresh_effective(self) -> None:
+        """刷新「实际生效」提示行。
+
+        把缩放乘算与下限钳制的结果显式呈现出来，消除
+        「数值改了但屏幕没变」的困惑。
+        """
+        if not hasattr(self, "lbl_effective"):
+            return
+        scale = max(MIN_SCALE, float(self.sp_scale.value()))
+        bar_w, bar_h = self._current_size()
+        base_w = int(self.sp_bar_w.value())
+        base_h = int(self.sp_bar_h.value())
+        pad = effective_hit_pad({"hit_pad": int(self.sp_hit_pad.value())}, bar_h)
+
+        notes = []
+        # 缩放不是 1.0 时，提示乘算关系
+        if abs(scale - 1.0) > 1e-9:
+            notes.append(f"缩放 {scale:g}× 已乘算")
+        # 触及下限钳制时明确说明——这正是「改了却没变」的元凶。
+        # 注意：乘算结果「恰好等于」下限（如 100×0.6=60）时，
+        # 视觉上同样表现为「改了没变」，也要一并提示。
+        clamped_w = int(base_w * scale) <= 60
+        clamped_h = int(base_h * scale) <= 6
+        if clamped_w:
+            notes.append(f"宽度 {base_w}×{scale:g}={int(base_w * scale)} "
+                         f"被下限钳到 60 px，调到 110 以上才会变宽")
+        if clamped_h:
+            notes.append(f"高度 {base_h}×{scale:g}={int(base_h * scale)} "
+                         f"被下限钳到 6 px，调到 10 以上才会变高")
+
+        text = f"进度条 {bar_w} × {bar_h} px    热区边距 {pad} px"
+        if clamped_w or clamped_h:
+            text += ("\n⚠ 此处被下限钳制，改小数值屏幕上看不出变化。"
+                     "要看到变化请调大数值或提高整体缩放。")
+        elif notes:
+            text += "\n" + "　".join(notes)
+        self.lbl_effective.setText(text)
+
     # ---------------- 载入 / 回传 ----------------
 
     def load_from_config(self) -> None:
@@ -244,6 +313,9 @@ class SettingsDialog(QDialog):
         self.ck_minimized.setChecked(c.start_minimized)
         self.ck_close_tray.setChecked(c.close_to_tray)
         self.ck_notify_reset.setChecked(c.notify_on_reset)
+
+        # 载入后刷新生效值预览
+        self._refresh_effective()
 
     def collect_values(self) -> dict:
         """收集界面上的值。"""

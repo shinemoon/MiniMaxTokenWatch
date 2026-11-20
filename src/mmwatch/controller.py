@@ -237,17 +237,20 @@ class Controller(QObject):
         只调 raise_()/activateWindow() 是不够的：Qt 的 raise_() 只调整
         已显示窗口的层叠顺序，对隐藏窗口无效，会导致「打开一次之后就
         再也打不开」。
+
+        两种状态都要先 ``load_from_config()``：对话框持有的是创建时的配置
+        引用，而配置可能被别的途径改过（托盘菜单切换显隐、拖动进度条改位置等）。
+        不重载的话，打开时显示的是过期的值，用户会以为「设置没保存」。
         """
         if self._dialog is not None:
             try:
+                # 无论可见与否，先把最新配置同步进界面
+                self._dialog.cfg = self.cfg
+                self._dialog.load_from_config()
                 if self._dialog.isVisible():
                     self._dialog.raise_()
                     self._dialog.activateWindow()
                 else:
-                    # 复用前同步最新配置：store.cfg 在 Apply 时被替换为新对象，
-                    # 对话框持有的引用会过期，显示的将是旧值。
-                    self._dialog.cfg = self.cfg
-                    self._dialog.load_from_config()
                     self._dialog.show()
                     self._dialog.raise_()
                     self._dialog.activateWindow()

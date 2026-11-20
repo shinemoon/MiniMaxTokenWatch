@@ -23,6 +23,7 @@ from PySide6.QtGui import (QColor, QMouseEvent, QPainter,
 from PySide6.QtWidgets import QApplication, QWidget
 
 from ..api import UsageSnapshot, WindowUsage
+from ..config import effective_hit_pad, effective_size
 
 #: 两条进度条的固定顺序
 KINDS = ("interval", "weekly")
@@ -89,9 +90,10 @@ class BannerWindow(QWidget):
         热区完全透明，不影响外观观感。
         """
         c = self.cfg
+        # 有效尺寸由 config 模块统一计算，设置界面展示的是同一个值，
+        # 两边算式必须一致，否则会出现「界面改了、屏幕没变」。
         self._scale = max(0.6, float(c.scale))
-        self._bar_w = max(60, int(c.bar_width * self._scale))
-        self._bar_h = max(6, int(c.bar_height * self._scale))
+        self._bar_w, self._bar_h = effective_size(c)
 
         # 条间距：略大于条高，形成清晰的视觉分组
         self._gap = max(4, int(round(self._bar_h * 0.9)))
@@ -100,11 +102,7 @@ class BannerWindow(QWidget):
 
         # 热区边距：每条条上下各扩展 hit_pad px，鼠标在条形附近即可命中。
         # 配置为 0 时按条高自动推算，保证细条也有足够的可点区域。
-        configured_pad = int(getattr(c, "hit_pad", 0) or 0)
-        if configured_pad > 0:
-            self._hit_pad = configured_pad
-        else:
-            self._hit_pad = max(8, int(round(self._bar_h * 1.6)))
+        self._hit_pad = effective_hit_pad(c, self._bar_h)
 
         self._visible_kinds = [k for k in KINDS if self._is_enabled(k)]
         if not self._visible_kinds:
