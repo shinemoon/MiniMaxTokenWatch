@@ -1,0 +1,14 @@
+# 统一换行策略，避免 Windows / Linux / macOS 之间出现全文件 diff
+* text=auto eol=lf
+
+# 二进制文件不做任何转换
+*.ico binary
+*.png binary
+*.jpg binary
+*.gif binary
+*.exe binary
+
+# Windows 批处理与 PowerShell 脚本保留 CRLF
+*.bat text eol=crlf
+*.cmd text eol=crlf
+*.ps1 text eol=crlf

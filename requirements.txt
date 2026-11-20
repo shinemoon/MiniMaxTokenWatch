@@ -1,0 +1,13 @@
+# MiniMax Token Watch —— 运行依赖
+#
+# 安装：
+#   pip install -r requirements.txt
+
+# GUI 框架（Qt6）
+PySide6>=6.6,<7.0
+
+# HTTP 请求
+requests>=2.31
+
+# 仅打包时需要，运行源码可不装
+# pyinstaller>=6.0

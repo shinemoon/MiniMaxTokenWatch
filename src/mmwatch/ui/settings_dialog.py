@@ -1,0 +1,312 @@
+"""设置对话框。
+
+分组：接口配置 / 显示与外观 / 阈值告警 / 行为与自启。
+对话框只负责收集值并回传，真正持久化由 Controller 统一处理。
+"""
+
+from __future__ import annotations
+
+from PySide6.QtCore import Qt, Signal
+from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
+                               QDoubleSpinBox, QFormLayout, QHBoxLayout,
+                               QLabel, QLineEdit, QPushButton, QSpinBox,
+                               QTabWidget, QVBoxLayout, QWidget)
+
+from .. import autostart
+
+
+class SettingsDialog(QDialog):
+    """应用设置对话框。
+
+    对话框只负责收集值并回传：持久化由 ConfigStore 完成，
+    生效逻辑（刷新 banner / 重查用量）由 Controller 订阅信号处理。
+
+    用信号而非 ``self.parent()`` 查找控制器：本对话框刻意不设 Qt 父对象
+    （parent=None），否则无法作为独立窗口显示在任务栏中，
+    父对象查找必然拿到 None，导致 Apply 静默失效。
+    """
+
+    #: 设置已应用，携带收集到的配置值
+    applied = Signal(dict)
+    #: 用户点击「重置进度条位置」
+    resetPositionsRequested = Signal()
+
+    def __init__(self, cfg, store, parent=None) -> None:
+        super().__init__(parent)
+        self.cfg = cfg
+        self.store = store
+
+        self.setWindowTitle("MiniMax Token 用量监控 — 设置")
+        self.setMinimumWidth(520)
+        self.setModal(False)
+
+        self.tabs = QTabWidget(self)
+        self.tabs.addTab(self._build_api_tab(), "接口")
+        self.tabs.addTab(self._build_display_tab(), "显示")
+        self.tabs.addTab(self._build_alert_tab(), "阈值")
+        self.tabs.addTab(self._build_behavior_tab(), "行为")
+
+        buttons = QDialogButtonBox(
+            QDialogButtonBox.StandardButton.Ok
+            | QDialogButtonBox.StandardButton.Cancel
+            | QDialogButtonBox.StandardButton.Apply
+        )
+        buttons.accepted.connect(self._on_accept)
+        buttons.rejected.connect(self.reject)
+        buttons.button(QDialogButtonBox.StandardButton.Apply).clicked.connect(
+            self._on_apply
+        )
+
+        layout = QVBoxLayout(self)
+        layout.addWidget(self.tabs)
+        layout.addWidget(buttons)
+
+        self.load_from_config()
+
+    # ---------------- 构建界面 ----------------
+
+    def _build_api_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+
+        self.ed_api_key = QLineEdit()
+        self.ed_api_key.setPlaceholderText("sk-cp-... （Token 方案订阅密钥）")
+        self.ed_api_key.setEchoMode(QLineEdit.EchoMode.Password)
+        show_key = QCheckBox("显示")
+        show_key.toggled.connect(
+            lambda on: self.ed_api_key.setEchoMode(
+                QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password)
+        )
+        row = QHBoxLayout()
+        row.addWidget(self.ed_api_key, 1)
+        row.addWidget(show_key)
+        holder = QWidget()
+        holder.setLayout(row)
+        form.addRow("API Key", holder)
+
+        self.cb_region = QComboBox()
+        self.cb_region.addItem("中国大陆区（api.minimaxi.com）", "cn")
+        self.cb_region.addItem("国际版（api.minimax.io）", "global")
+        form.addRow("区域", self.cb_region)
+
+        self.ed_group_id = QLineEdit()
+        self.ed_group_id.setPlaceholderText("可选，部分旧版开放平台端点需要")
+        form.addRow("GroupId", self.ed_group_id)
+
+        self.sp_refresh = QSpinBox()
+        self.sp_refresh.setRange(15, 3600)
+        self.sp_refresh.setSuffix(" 秒")
+        form.addRow("刷新间隔", self.sp_refresh)
+
+        self.sp_timeout = QSpinBox()
+        self.sp_timeout.setRange(3, 120)
+        self.sp_timeout.setSuffix(" 秒")
+        form.addRow("请求超时", self.sp_timeout)
+
+        hint = QLabel(
+            "密钥获取：MiniMax 开放平台 → 用户中心 → Token 方案 / 订阅管理。\n"
+            "本工具仅读取用量数据，不会产生任何计费调用。"
+        )
+        hint.setWordWrap(True)
+        hint.setStyleSheet("color: #6B7280; font-size: 11px;")
+        form.addRow(hint)
+        return page
+
+    def _build_display_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+
+        self.ck_interval = QCheckBox("显示 5 小时窗口进度条")
+        form.addRow(self.ck_interval)
+        self.ck_weekly = QCheckBox("显示每周窗口进度条")
+        form.addRow(self.ck_weekly)
+
+        tip = QLabel(
+            "进度条本身即全部常驻信息。鼠标悬停在进度条上时，\n"
+            "会显示窗口名称、已用百分比、剩余百分比与重置倒计时。"
+        )
+        tip.setWordWrap(True)
+        tip.setStyleSheet("color: #6B7280; font-size: 11px;")
+        form.addRow(tip)
+
+        self.sp_scale = QDoubleSpinBox()
+        self.sp_scale.setRange(0.6, 2.0)
+        self.sp_scale.setSingleStep(0.1)
+        self.sp_scale.setSuffix(" ×")
+        form.addRow("整体缩放", self.sp_scale)
+
+        self.sp_bar_w = QSpinBox()
+        self.sp_bar_w.setRange(80, 600)
+        self.sp_bar_w.setSuffix(" px")
+        form.addRow("进度条宽度", self.sp_bar_w)
+
+        self.sp_bar_h = QSpinBox()
+        self.sp_bar_h.setRange(4, 40)
+        self.sp_bar_h.setSuffix(" px")
+        form.addRow("进度条高度", self.sp_bar_h)
+
+        self.sp_hit_pad = QSpinBox()
+        self.sp_hit_pad.setRange(0, 60)
+        self.sp_hit_pad.setSuffix(" px")
+        self.sp_hit_pad.setToolTip(
+            "鼠标可命中范围在进度条之外的额外边距。\n"
+            "热区完全透明，不影响外观，仅让悬停与拖动更容易。")
+        form.addRow("鼠标热区边距", self.sp_hit_pad)
+
+        self.ck_on_top = QCheckBox("始终置顶")
+        form.addRow(self.ck_on_top)
+        self.ck_click_through = QCheckBox("鼠标穿透（无法拖动，需通过设置调整位置）")
+        form.addRow(self.ck_click_through)
+        return page
+
+    def _build_alert_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+
+        self.sp_warn = QSpinBox()
+        self.sp_warn.setRange(0, 100)
+        self.sp_warn.setSuffix(" %")
+        form.addRow("警告阈值（剩余低于此值变黄）", self.sp_warn)
+
+        self.sp_crit = QSpinBox()
+        self.sp_crit.setRange(0, 100)
+        self.sp_crit.setSuffix(" %")
+        form.addRow("严重阈值（剩余低于此值变红）", self.sp_crit)
+
+        self.ck_notify = QCheckBox("窗口重置时发送系统通知")
+        form.addRow(self.ck_notify)
+
+        note = QLabel(
+            "阈值基于「剩余百分比」判定：剩余越少越接近耗尽。\n"
+            "严重阈值应小于警告阈值，否则警告色不会生效。"
+        )
+        note.setWordWrap(True)
+        note.setStyleSheet("color: #6B7280; font-size: 11px;")
+        form.addRow(note)
+        return page
+
+    def _build_behavior_tab(self) -> QWidget:
+        page = QWidget()
+        form = QFormLayout(page)
+
+        self.ck_autostart = QCheckBox("开机自动启动")
+        self.ck_autostart.toggled.connect(self._on_autostart_toggled)
+        form.addRow(self.ck_autostart)
+
+        self.lbl_autostart_status = QLabel(autostart.autostart_status_text())
+        self.lbl_autostart_status.setStyleSheet("color: #6B7280; font-size: 11px;")
+        form.addRow("当前状态", self.lbl_autostart_status)
+
+        self.ck_minimized = QCheckBox("启动时最小化到托盘")
+        form.addRow(self.ck_minimized)
+
+        self.ck_close_tray = QCheckBox("关闭窗口时最小化到托盘（不退出程序）")
+        form.addRow(self.ck_close_tray)
+
+        self.ck_notify_reset = QCheckBox("额度窗口重置时通知")
+        form.addRow(self.ck_notify_reset)
+
+        btns = QHBoxLayout()
+        reset_pos = QPushButton("重置进度条位置")
+        reset_pos.clicked.connect(self._on_reset_positions)
+        btns.addWidget(reset_pos)
+        btns.addStretch(1)
+        holder = QWidget()
+        holder.setLayout(btns)
+        form.addRow(holder)
+        return page
+
+    # ---------------- 载入 / 回传 ----------------
+
+    def load_from_config(self) -> None:
+        c = self.cfg
+        self.ed_api_key.setText(c.api_key)
+        idx = self.cb_region.findData(c.region)
+        self.cb_region.setCurrentIndex(max(0, idx))
+        self.ed_group_id.setText(c.group_id)
+        self.sp_refresh.setValue(int(c.refresh_interval))
+        self.sp_timeout.setValue(int(c.timeout))
+
+        self.ck_interval.setChecked(c.show_interval_bar)
+        self.ck_weekly.setChecked(c.show_weekly_bar)
+        self.sp_scale.setValue(float(c.scale))
+        self.sp_bar_w.setValue(int(c.bar_width))
+        self.sp_bar_h.setValue(int(c.bar_height))
+        self.sp_hit_pad.setValue(int(c.hit_pad))
+        self.ck_on_top.setChecked(c.always_on_top)
+        self.ck_click_through.setChecked(c.click_through)
+
+        self.sp_warn.setValue(int(c.warn_percent))
+        self.sp_crit.setValue(int(c.crit_percent))
+        self.ck_notify.setChecked(c.notify_on_reset)
+
+        self.ck_autostart.setChecked(autostart.is_autostart_enabled())
+        self.ck_minimized.setChecked(c.start_minimized)
+        self.ck_close_tray.setChecked(c.close_to_tray)
+        self.ck_notify_reset.setChecked(c.notify_on_reset)
+
+    def collect_values(self) -> dict:
+        """收集界面上的值。"""
+        warn = int(self.sp_warn.value())
+        crit = int(self.sp_crit.value())
+        if crit > warn:
+            crit = warn
+
+        return {
+            "api_key": self.ed_api_key.text().strip(),
+            "region": self.cb_region.currentData(),
+            "group_id": self.ed_group_id.text().strip(),
+            "refresh_interval": int(self.sp_refresh.value()),
+            "timeout": int(self.sp_timeout.value()),
+
+            "show_interval_bar": self.ck_interval.isChecked(),
+            "show_weekly_bar": self.ck_weekly.isChecked(),
+            "scale": float(self.sp_scale.value()),
+            "bar_width": int(self.sp_bar_w.value()),
+            "bar_height": int(self.sp_bar_h.value()),
+            "hit_pad": int(self.sp_hit_pad.value()),
+            "always_on_top": self.ck_on_top.isChecked(),
+            "click_through": self.ck_click_through.isChecked(),
+
+            "warn_percent": warn,
+            "crit_percent": crit,
+            "notify_on_reset": self.ck_notify.isChecked(),
+
+            "start_minimized": self.ck_minimized.isChecked(),
+            "close_to_tray": self.ck_close_tray.isChecked(),
+        }
+
+    # ---------------- 事件 ----------------
+
+    def _on_autostart_toggled(self, checked: bool) -> None:
+        ok = autostart.set_autostart(checked)
+        if ok:
+            self.lbl_autostart_status.setText(autostart.autostart_status_text())
+        else:
+            self.lbl_autostart_status.setText("设置开机自启失败（请检查权限）")
+            self.ck_autostart.blockSignals(True)
+            self.ck_autostart.setChecked(autostart.is_autostart_enabled())
+            self.ck_autostart.blockSignals(False)
+
+    def _on_reset_positions(self) -> None:
+        self.resetPositionsRequested.emit()
+
+    def _on_apply(self) -> None:
+        values = self.collect_values()
+        self.store.update(values)
+        # store.update 会把 store.cfg 替换为新对象，这里同步自身引用，
+        # 否则对话框继续持有过期配置。
+        self.cfg = self.store.cfg
+        self.applied.emit(values)
+        self.lbl_autostart_status.setText(autostart.autostart_status_text())
+
+    def _on_accept(self) -> None:
+        self._on_apply()
+        self.accept()
+
+    def reject(self) -> None:
+        # 取消时恢复自启勾选的真实状态
+        self.ck_autostart.blockSignals(True)
+        self.ck_autostart.setChecked(autostart.is_autostart_enabled())
+        self.ck_autostart.blockSignals(False)
+        super().reject()

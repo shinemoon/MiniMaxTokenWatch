@@ -1,0 +1,5 @@
+# 开发与打包依赖
+-r requirements.txt
+
+# PyInstaller 打包
+pyinstaller>=6.0
