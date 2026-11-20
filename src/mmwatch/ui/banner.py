@@ -15,11 +15,12 @@
 
 from __future__ import annotations
 
+import sys
 from typing import Optional
 
 from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QCursor, QImage, QMouseEvent, QPainter,
-                           QPainterPath, QPen, QPixmap)
+from PySide6.QtGui import (QColor, QCursor, QMouseEvent, QPainter,
+                           QPainterPath, QPen)
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout,
                                QLabel, QToolTip, QVBoxLayout, QWidget)
 
@@ -79,9 +80,6 @@ class BannerWindow(QWidget):
         self._tip_panel: Optional[QFrame] = None
         self._tip_labels: list = []
         self._tooltip_lines: list = []
-        #: 毛玻璃底图（桌面内容的模糊抓屏）
-        self._tip_blur_bg = None
-        self._tip_bg_label = None
 
         # 悬停延时：鼠标扫过热区时先不显示，停留一会儿再弹出
         self._tip_timer = QTimer(self)
@@ -300,26 +298,30 @@ class BannerWindow(QWidget):
     def _build_tip_panel(self) -> QFrame:
         """构建悬停提示面板。
 
-        外观走**毛玻璃**路线：
-        - 底层用 ``QGraphicsBlurEffect`` 模糊背后的桌面内容
-        - 叠一层高透明度的深色底，形成磨砂质感
-        - 大圆角 + 细高光描边，模拟玻璃边缘的反光
+        外观走**原生亚克力毛玻璃**路线（Windows 10/11 系统合成器出模糊，
+        不是抓屏模拟）：
 
-        字体比常规略小（11px），配合更宽的左右留白，
-        让面板显得精致而非笨重。
+        - 卡片本身是干净的深色半透明底 + 细描边 + 圆角
+        - 显示时调 ``SetWindowCompositionAttribute`` 给窗口挂上
+          ``ACCENT_ENABLE_ACRYLICBLURBEHIND``，由系统把背后桌面真实模糊后
+          透进来 —— 换任何壁纸都是协调的磨砂质感，不会发灰发脏
+        - 非 Windows 或调用失败时自动回退为纯半透明深色卡片，依然整洁
+
+        文字用 12px 纯白，百分比在前、倒计时在后，一眼可读。
         """
         panel = QFrame()
         panel.setObjectName("mmwTipPanel")
         panel.setStyleSheet(
             "QFrame#mmwTipPanel {"
-            "  background-color: rgba(30, 30, 34, 120);"
-            "  border: 1px solid rgba(255, 255, 255, 70);"
-            "  border-radius: 14px;"
+            "  background-color: rgba(28, 28, 32, 205);"
+            "  border: 1px solid rgba(255, 255, 255, 28);"
+            "  border-radius: 10px;"
             "}"
         )
         # 不接受焦点、不参与窗口激活，避免打断用户操作
         panel.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
         panel.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        panel.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
         panel.setWindowFlags(
             Qt.WindowType.ToolTip
             | Qt.WindowType.FramelessWindowHint
@@ -327,29 +329,18 @@ class BannerWindow(QWidget):
             | Qt.WindowType.NoDropShadowWindowHint
         )
 
-        # 毛玻璃：模糊背后的桌面内容
-        #
-        # 注意 Windows 上 QGraphicsBlurEffect 只作用于**本控件自身**绘制的内容，
-        # 并不会真的去采样桌面像素。要得到真正的背景模糊，
-        # 需要抓取屏幕内容作为底图 —— 这里用较低分辨率抓屏后放大，
-        # 天然得到柔和的模糊效果，同时开销可控。
-        self._tip_blur_bg = self._grab_screen_blur()
-        if self._tip_blur_bg is not None:
-            blurred = QLabel(panel)
-            self._tip_bg_label = blurred
-
         layout = QVBoxLayout(panel)
         # 左右留白加大，让文字不贴边
-        layout.setContentsMargins(18, 9, 18, 9)
+        layout.setContentsMargins(14, 8, 14, 8)
         layout.setSpacing(3)
 
         self._tip_labels = []
         for _ in range(2):
             lbl = QLabel()
             lbl.setStyleSheet(
-                "color: #F5F5F7;"
+                "color: #FFFFFF;"
                 "font-family: 'Segoe UI', 'Microsoft YaHei UI';"
-                "font-size: 11px;"
+                "font-size: 12px;"
                 "background: transparent;"
             )
             layout.addWidget(lbl)
@@ -358,41 +349,56 @@ class BannerWindow(QWidget):
         self._update_tip_panel()
         return panel
 
-    @staticmethod
-    def _grab_screen_blur():
-        """抓取光标附近的屏幕内容并做模糊，作为毛玻璃底图。
+    def _apply_native_blur(self) -> None:
+        """给提示面板挂上 Windows 原生亚克力模糊。
 
-        低分辨率抓取 + 放大 + 高斯模糊，可以得到柔和的磨砂质感，
-        开销远低于全屏实时模糊。
+        ``ACCENT_ENABLE_ACRYLICBLURBEHIND`` 由系统合成器实现，模糊的是
+        面板**真正背后**的桌面内容 —— 与抓屏模拟相比不会因壁纸明暗而
+        发灰发脏。GradientColor 为 ABGR 格式的深色 tint，保证白字可读。
+
+        非 Windows 平台或调用失败时静默跳过：卡片本身的半透明深色底
+        已经是干净的兜底外观。
         """
+        if sys.platform != "win32" or self._tip_panel is None:
+            return
         try:
-            screen = QApplication.primaryScreen()
-            if screen is None:
-                return None
-            geo = screen.availableGeometry()
-            # 只抓光标附近的一小块，够面板用即可
-            region_w, region_h = 260, 120
-            x = max(geo.left(), min(QCursor.pos().x() - region_w // 2,
-                                    geo.right() - region_w))
-            y = max(geo.top(), min(QCursor.pos().y() - region_h // 2,
-                                   geo.bottom() - region_h))
-            pm = screen.grabWindow(0, x, y, region_w, region_h)
-            if pm.isNull():
-                return None
-            # 缩小再放大 = 天然模糊
-            small = pm.scaled(region_w // 8, region_h // 8,
-                              Qt.AspectRatioMode.IgnoreAspectRatio,
-                              Qt.TransformationMode.SmoothTransformation)
-            blurred = small.scaled(region_w, region_h,
-                                   Qt.AspectRatioMode.KeepAspectRatioByExpanding,
-                                   Qt.TransformationMode.SmoothTransformation)
-            # 叠一层暗色，保证白字可读（面板底色本身也会再叠一层）
-            p = QPainter(blurred)
-            p.fillRect(blurred.rect(), QColor(24, 24, 28, 90))
-            p.end()
-            return blurred
+            import ctypes
+
+            class _ACCENT_POLICY(ctypes.Structure):
+                _fields_ = [
+                    ("AccentState", ctypes.c_uint),
+                    ("AccentFlags", ctypes.c_uint),
+                    ("GradientColor", ctypes.c_uint),
+                    ("AnimationId", ctypes.c_uint),
+                ]
+
+            class _WCA_DATA(ctypes.Structure):
+                _fields_ = [
+                    ("Attribute", ctypes.c_uint),
+                    ("Data", ctypes.POINTER(_ACCENT_POLICY)),
+                    ("SizeOfData", ctypes.c_size_t),
+                ]
+
+            # GradientColor 是 0xAABBGGRR：深灰蓝 tint，alpha 0xA6 保证可读性
+            accent = _ACCENT_POLICY(AccentState=4,  # ACCENT_ENABLE_ACRYLICBLURBEHIND
+                                    GradientColor=0xA6201C1C)
+            data = _WCA_DATA(
+                Attribute=19,  # WCA_ACCENT_POLICY
+                Data=ctypes.pointer(accent),
+                SizeOfData=ctypes.sizeof(_ACCENT_POLICY))
+            hwnd = int(self._tip_panel.winId())
+            ctypes.windll.user32.SetWindowCompositionAttribute(
+                hwnd, ctypes.byref(data))
+            # Win11：让系统圆角与亚克力模糊区域保持一致
+            try:
+                ctypes.windll.dwmapi.DwmSetWindowAttribute(
+                    hwnd, 33,  # DWMWA_WINDOW_CORNER_PREFERENCE
+                    ctypes.byref(ctypes.c_int(2)),  # DWMWCP_ROUND
+                    ctypes.sizeof(ctypes.c_int))
+            except Exception:  # noqa: BLE001
+                pass  # Win10 无此属性，静默忽略
         except Exception:  # noqa: BLE001
-            return None
+            pass  # 保持半透明卡片兜底
 
     def _update_tip_panel(self) -> None:
         """把当前提示文本写入面板标签。"""
@@ -406,55 +412,6 @@ class BannerWindow(QWidget):
             else:
                 lbl.setVisible(False)
 
-    def _apply_blur_bg(self, panel: Optional[QFrame] = None) -> None:
-        """把模糊底图按圆角裁切后铺到面板上。
-
-        底图若直接铺满，会盖掉面板自身的圆角与高光描边 —— 所以这里
-        用一张带圆角 alpha 蒙版的图，并且内缩 1px，让描边完整露出。
-        """
-        panel = panel or self._tip_panel
-        if panel is None or self._tip_bg_label is None \
-                or self._tip_blur_bg is None:
-            return
-        w = max(1, panel.width())
-        h = max(1, panel.height())
-        radius = 13  # 比面板的 14px 圆角略小，避免溢出边缘
-        mask = QImage(w, h, QImage.Format.Format_ARGB32)
-        mask.fill(Qt.GlobalColor.transparent)
-        mp = QPainter(mask)
-        mp.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        mp.setPen(Qt.PenStyle.NoPen)
-        mp.setBrush(QColor(255, 255, 255, 255))
-        mp.drawRoundedRect(QRectF(1, 1, w - 2, h - 2), radius, radius)
-        mp.end()
-
-        scaled = self._tip_blur_bg.scaled(
-            w - 2, h - 2,
-            Qt.AspectRatioMode.IgnoreAspectRatio,
-            Qt.TransformationMode.SmoothTransformation).toImage()
-        composed = QImage(w, h, QImage.Format.Format_ARGB32)
-        composed.fill(Qt.GlobalColor.transparent)
-        cp = QPainter(composed)
-        cp.drawImage(1, 1, scaled)
-        cp.setCompositionMode(QPainter.CompositionMode.CompositionMode_DestinationIn)
-        cp.drawImage(0, 0, mask)
-        cp.end()
-
-        self._tip_bg_label.setPixmap(QPixmap.fromImage(composed))
-        self._tip_bg_label.setGeometry(panel.rect())
-        self._tip_bg_label.lower()
-
-    def _keep_bg_behind(self) -> None:
-        """确保毛玻璃底图始终绘制在文字下方。
-
-        ``lower()`` 只调整同级控件的层叠顺序，而面板里还挂着布局管理的
-        文字标签 —— 因此每次都要把底图压到最底层。
-        """
-        if self._tip_bg_label is None or self._tip_panel is None:
-            return
-        self._tip_bg_label.setGeometry(self._tip_panel.rect())
-        self._tip_bg_label.lower()
-
     def _show_tip_panel(self) -> None:
         """在鼠标位置附近显示提示面板。"""
         if self._tip_panel is None:
@@ -463,33 +420,12 @@ class BannerWindow(QWidget):
         if not self._tip_panel.isVisible():
             self._tip_panel.adjustSize()
             self._tip_panel.show()
-        # 尺寸确定后再套毛玻璃底图（底图需要按面板实际尺寸做圆角裁切）
-        self._refresh_blur_bg()
+            # 窗口句柄就绪后再挂原生亚克力模糊
+            self._apply_native_blur()
         if not self._tip_tick.isActive():
             self._tip_tick.start()
         # 定位到鼠标右下角，靠近屏幕边缘时自动翻转
         self._position_tip_panel()
-
-    def _refresh_blur_bg(self) -> None:
-        """重新抓取模糊底图并铺满面板。"""
-        if self._tip_panel is None:
-            return
-        # 抓屏期间先把面板藏起来，否则会把自己的内容也抓进底图
-        was_visible = self._tip_panel.isVisible()
-        if was_visible:
-            self._tip_panel.hide()
-        pm = self._grab_screen_blur()
-        if pm is None:
-            if was_visible:
-                self._tip_panel.show()
-            return
-        self._tip_blur_bg = pm
-        if self._tip_bg_label is None:
-            self._tip_bg_label = QLabel(self._tip_panel)
-        self._apply_blur_bg()
-        if was_visible:
-            self._tip_panel.show()
-            self._keep_bg_behind()
 
     def _position_tip_panel(self, anchor: Optional[QPoint] = None) -> None:
         """把提示面板放到鼠标附近，并保证不出屏。
@@ -514,8 +450,6 @@ class BannerWindow(QWidget):
             x = max(geo.left(), min(x, geo.right() - w))
             y = max(geo.top(), min(y, geo.bottom() - h))
         panel.move(x, y)
-        # 底图需铺满面板
-        self._keep_bg_behind()
 
     def _hide_tip_panel(self) -> None:
         if self._tip_panel is not None and self._tip_panel.isVisible():
