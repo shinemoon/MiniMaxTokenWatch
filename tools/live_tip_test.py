@@ -116,13 +116,29 @@ def main() -> int:
               "面板有实际尺寸")
 
     # 面板文本
-    texts = [l.text() for l in panel.findChildren(type(panel).__mro__[0])
-             if False]
+    # 注意：毛玻璃底图本身也是一个 QLabel（内容为空），需排除掉
     from PySide6.QtWidgets import QLabel
-    texts = [l.text() for l in panel.findChildren(QLabel)]
+    texts = [l.text() for l in panel.findChildren(QLabel)
+             if l is not win._tip_bg_label]
     print(f"       面板文本: {texts}")
     check(texts == ["5H: 81%, 2.1h", "1W: 71%, 3.2d"],
           "面板显示两行短格式", str(texts))
+
+    # 毛玻璃底图
+    check(win._tip_bg_label is not None, "毛玻璃底图已创建")
+    if win._tip_bg_label is not None:
+        bg_pm = win._tip_bg_label.pixmap()
+        print(f"       底图尺寸: {bg_pm.width()}x{bg_pm.height()}")
+        check(bg_pm.width() == panel.width() and bg_pm.height() == panel.height(),
+              "底图铺满面板", f"{bg_pm.width()}x{bg_pm.height()} vs "
+              f"{panel.width()}x{panel.height()}")
+        # 圆角裁切后，角落应为透明
+        corner = bg_pm.toImage().pixelColor(0, 0)
+        print(f"       底图角落像素 alpha={corner.alpha()}")
+        check(corner.alpha() < 40, "底图按圆角裁切（角落透明）",
+              f"alpha={corner.alpha()}")
+        # 面板底色应为半透明（毛玻璃的关键）
+        check("rgba(" in panel.styleSheet(), "面板使用半透明底色")
 
     # 面板应出现在 banner 附近 —— 用 banner 内的锚点定位来验证
     anchor = QPoint(win.x() + 30, win.y() + 5)

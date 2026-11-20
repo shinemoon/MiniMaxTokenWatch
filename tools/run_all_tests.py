@@ -25,6 +25,7 @@ SUITES = [
     ("进度条语义与悬停", "bar_semantics_hover_test.py", True),
     ("集成测试", "integration_test.py", True),
     ("入口测试", "entry_test.py", True),
+    ("真实平台悬停面板", "live_tip_test.py", False),
 ]
 
 
