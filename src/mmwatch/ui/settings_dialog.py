@@ -13,7 +13,10 @@ from PySide6.QtWidgets import (QCheckBox, QComboBox, QDialog, QDialogButtonBox,
                                QTabWidget, QVBoxLayout, QWidget)
 
 from .. import autostart
-from ..config import (MAX_SCALE, MIN_SCALE, effective_hit_pad, effective_size)
+from ..config import (MAX_BASE_HEIGHT, MAX_BASE_WIDTH, MAX_SCALE,
+                      MIN_BASE_HEIGHT, MIN_BASE_WIDTH, MIN_BAR_HEIGHT,
+                      MIN_BAR_WIDTH, MIN_SCALE, effective_hit_pad,
+                      effective_size)
 
 
 class SettingsDialog(QDialog):
@@ -133,19 +136,21 @@ class SettingsDialog(QDialog):
         self.sp_scale = QDoubleSpinBox()
         self.sp_scale.setRange(MIN_SCALE, MAX_SCALE)
         self.sp_scale.setSingleStep(0.1)
+        self.sp_scale.setDecimals(2)
         self.sp_scale.setSuffix(" ×")
         self.sp_scale.setToolTip(
             "对下面几项统一乘算。\n"
-            "例如缩放 0.6 × 时，宽度 200 的条实际只有 120 px。")
+            "例如缩放 0.6 × 时，宽度 200 的条实际只有 120 px。\n"
+            "下限 0.2 ×，可以做出很小的迷你条。")
         form.addRow("整体缩放", self.sp_scale)
 
         self.sp_bar_w = QSpinBox()
-        self.sp_bar_w.setRange(80, 600)
+        self.sp_bar_w.setRange(MIN_BASE_WIDTH, MAX_BASE_WIDTH)
         self.sp_bar_w.setSuffix(" px")
         form.addRow("进度条宽度", self.sp_bar_w)
 
         self.sp_bar_h = QSpinBox()
-        self.sp_bar_h.setRange(4, 40)
+        self.sp_bar_h.setRange(MIN_BASE_HEIGHT, MAX_BASE_HEIGHT)
         self.sp_bar_h.setSuffix(" px")
         form.addRow("进度条高度", self.sp_bar_h)
 
@@ -155,7 +160,8 @@ class SettingsDialog(QDialog):
         self.sp_hit_pad.setToolTip(
             "鼠标可命中范围在进度条之外的额外边距。\n"
             "热区完全透明，不影响外观，仅让悬停与拖动更容易。\n"
-            "填 0 表示按条高自动推算。")
+            "填 0 表示按条高自动推算。\n"
+            "条形可以画得很细，热区单独撑开 —— 两者互不影响。")
         form.addRow("鼠标热区边距", self.sp_hit_pad)
 
         # ---- 实际生效值实时预览 ----
@@ -243,8 +249,8 @@ class SettingsDialog(QDialog):
         这样用户改数字的瞬间就能看到生效结果。
         """
         scale = max(MIN_SCALE, float(self.sp_scale.value()))
-        bar_w = max(60, int(int(self.sp_bar_w.value()) * scale))
-        bar_h = max(6, int(int(self.sp_bar_h.value()) * scale))
+        bar_w = max(MIN_BAR_WIDTH, int(int(self.sp_bar_w.value()) * scale))
+        bar_h = max(MIN_BAR_HEIGHT, int(int(self.sp_bar_h.value()) * scale))
         return bar_w, bar_h
 
     def _refresh_effective(self) -> None:
@@ -265,17 +271,22 @@ class SettingsDialog(QDialog):
         # 缩放不是 1.0 时，提示乘算关系
         if abs(scale - 1.0) > 1e-9:
             notes.append(f"缩放 {scale:g}× 已乘算")
+
         # 触及下限钳制时明确说明——这正是「改了却没变」的元凶。
-        # 注意：乘算结果「恰好等于」下限（如 100×0.6=60）时，
-        # 视觉上同样表现为「改了没变」，也要一并提示。
-        clamped_w = int(base_w * scale) <= 60
-        clamped_h = int(base_h * scale) <= 6
+        # 注意：乘算结果「恰好等于」下限时，视觉上同样表现为「改了没变」，
+        # 也要一并提示。
+        clamped_w = int(base_w * scale) <= MIN_BAR_WIDTH
+        clamped_h = int(base_h * scale) <= MIN_BAR_HEIGHT
         if clamped_w:
+            need_w = int(MIN_BAR_WIDTH / scale) + 1
             notes.append(f"宽度 {base_w}×{scale:g}={int(base_w * scale)} "
-                         f"被下限钳到 60 px，调到 110 以上才会变宽")
+                         f"被下限钳到 {MIN_BAR_WIDTH} px，"
+                         f"调到 {need_w} 以上才会变宽")
         if clamped_h:
+            need_h = int(MIN_BAR_HEIGHT / scale) + 1
             notes.append(f"高度 {base_h}×{scale:g}={int(base_h * scale)} "
-                         f"被下限钳到 6 px，调到 10 以上才会变高")
+                         f"被下限钳到 {MIN_BAR_HEIGHT} px，"
+                         f"调到 {need_h} 以上才会变高")
 
         text = f"进度条 {bar_w} × {bar_h} px    热区边距 {pad} px"
         if clamped_w or clamped_h:

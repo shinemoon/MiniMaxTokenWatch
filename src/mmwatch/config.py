@@ -75,13 +75,24 @@ DEFAULTS: Dict[str, Any] = {
 #: 当前配置格式版本
 CONFIG_VERSION = 2
 
-#: 进度条渲染的硬下限：即使「基础值 × 缩放」小于此值，也会被钳制到此处
-MIN_BAR_WIDTH = 60
-MIN_BAR_HEIGHT = 6
+#: 进度条渲染的硬下限：即使「基础值 × 缩放」小于此值，也会被钳制到此处。
+#:
+#: 这些下限刻意定得很低，让用户能做出一指宽的迷你条。
+#: 真正妨碍细条使用的是**鼠标命中**，而那由独立的 hit_pad（热区边距）解决：
+#: 条形可以画得极细，热区仍可撑开到好点击的大小，两者互不干扰。
+MIN_BAR_WIDTH = 20
+MIN_BAR_HEIGHT = 2
 
-#: 整体缩放的取值范围
-MIN_SCALE = 0.6
-MAX_SCALE = 2.0
+#: 整体缩放的取值范围。下限放到 0.2，配合上面的硬下限，
+#: 最小可达 20×0.2=4 px 宽、2×0.2=0.4→2 px 高。
+MIN_SCALE = 0.2
+MAX_SCALE = 3.0
+
+#: 设置界面里可输入的基础值范围
+MIN_BASE_WIDTH = 20
+MAX_BASE_WIDTH = 800
+MIN_BASE_HEIGHT = 1
+MAX_BASE_HEIGHT = 60
 
 #: 已废弃的配置键。加载时清除，避免配置文件里堆积无效字段。
 DEPRECATED_KEYS = (
@@ -156,7 +167,7 @@ def effective_size(cfg) -> tuple[int, int]:
 
     这层乘算与钳制如果不在界面上显式呈现，用户会遇到一个非常难自查的
     现象：把「进度条宽度」从 80 调到 100，界面数值明明变了，
-    屏幕上的条却纹丝不动 —— 因为 80×0.6=48 与 100×0.6=60 都被钳到下限 60。
+    屏幕上的条却纹丝不动 —— 因为两者的乘积都被钳到了同一个下限。
     经验上这会被判定成「设置根本没保存」。
 
     所以渲染层与设置界面必须共用这一个函数，保证两边算式永远一致。
@@ -178,7 +189,6 @@ def effective_hit_pad(cfg, bar_h: int) -> int:
     if configured > 0:
         return configured
     return max(8, int(round(bar_h * 1.6)))
-
 
 class ConfigStore:
     """配置文件的加载 / 保存，带内存缓存与脏标记。"""

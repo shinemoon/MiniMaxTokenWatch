@@ -92,13 +92,13 @@ class BannerWindow(QWidget):
         c = self.cfg
         # 有效尺寸由 config 模块统一计算，设置界面展示的是同一个值，
         # 两边算式必须一致，否则会出现「界面改了、屏幕没变」。
-        self._scale = max(0.6, float(c.scale))
+        self._scale = max(0.2, float(c.scale))
         self._bar_w, self._bar_h = effective_size(c)
 
         # 条间距：略大于条高，形成清晰的视觉分组
-        self._gap = max(4, int(round(self._bar_h * 0.9)))
+        self._gap = max(2, int(round(self._bar_h * 0.9)))
         # 视觉边距：给描边留出空间，避免边缘被裁
-        self._margin = max(3, int(round(self._bar_h * 0.5)))
+        self._margin = max(2, int(round(self._bar_h * 0.5)))
 
         # 热区边距：每条条上下各扩展 hit_pad px，鼠标在条形附近即可命中。
         # 配置为 0 时按条高自动推算，保证细条也有足够的可点区域。
@@ -241,11 +241,21 @@ class BannerWindow(QWidget):
         无底板形态下，轨道必须同时在浅色与深色壁纸上可见，
         因此采用"深色外描边 + 浅色内描边"的双描边策略：
         浅色壁纸上靠深色描边界定边界，深色壁纸上靠浅色描边界定边界。
+
+        **描边宽度随条高自适应**：细条若仍用 1.6px 的固定描边，
+        描边会把条形本身糊满（2px 的条只剩 1px 实体），反而看不出进度。
+        因此这里按条高比例收窄描边，最细时退化为 0.5px 的发丝线。
         """
         radius = bh / 2.0
         rect = QRectF(x, y, bw, bh)
 
         color = self._usage_color(kind)
+
+        # 描边宽度：条高越大描边越明显，细条则收窄到发丝级
+        stroke = max(0.5, min(1.6, bh * 0.16))
+        inner_stroke = max(0.4, stroke * 0.75)
+        # 内描边的内缩量也要跟着描边宽度走，否则会互相啃噬
+        inset = stroke * 0.5
 
         # ---- 轨道底：半透明灰，让空槽有体积感 ----
         track = QPainterPath()
@@ -253,14 +263,14 @@ class BannerWindow(QWidget):
         p.fillPath(track, QColor(128, 128, 135, 110))
 
         # ---- 轨道描边：深色在外、浅色在内，双壁纸通用 ----
-        p.setPen(QPen(QColor(0, 0, 0, 170), 1.6))
+        p.setPen(QPen(QColor(0, 0, 0, 170), stroke))
         p.drawPath(track)
 
-        inner = QRectF(rect).adjusted(0.8, 0.8, -0.8, -0.8)
+        inner = QRectF(rect).adjusted(inset, inset, -inset, -inset)
         inner_track = QPainterPath()
-        inner_track.addRoundedRect(inner, max(0.5, radius - 0.8),
-                                   max(0.5, radius - 0.8))
-        p.setPen(QPen(QColor(255, 255, 255, 150), 1.2))
+        inner_track.addRoundedRect(inner, max(0.5, radius - inset),
+                                   max(0.5, radius - inset))
+        p.setPen(QPen(QColor(255, 255, 255, 150), inner_stroke))
         p.drawPath(inner_track)
 
         u = self.usages.get(kind)
@@ -269,13 +279,14 @@ class BannerWindow(QWidget):
 
         # ---- 已用部分 ----
         ratio = max(0.0, min(1.0, (u.used_percent or 0.0) / 100.0))
-        fill_w = max(bh, int(round(bw * ratio)))
+        # 极细条上强制最小填充宽度，否则 1~2% 的用量完全看不见
+        fill_w = max(min(bw, max(bh, 2)), int(round(bw * ratio)))
         fill = QPainterPath()
         fill.addRoundedRect(QRectF(x, y, fill_w, bh), radius, radius)
         p.fillPath(fill, color)
 
         # 填充块同样加一圈深色描边，保证在深色壁纸上依然有清晰边界
-        p.setPen(QPen(QColor(0, 0, 0, 160), 1.2))
+        p.setPen(QPen(QColor(0, 0, 0, 160), inner_stroke))
         p.drawPath(fill)
 
     # ---------------- 交互 ----------------
