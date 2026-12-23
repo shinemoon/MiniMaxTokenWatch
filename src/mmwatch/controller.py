@@ -5,10 +5,24 @@
 - MiniMax 用量与 DeepSeek 余额**并行**在线程池中查询，互不阻塞。
 - 结果按「检测轮次」聚合：一轮内两路都返回后，统一更新界面并
   与上一轮比较，判定 ONAIR 灯是否点亮。
+
+ONAIR 判据是「任意一条对应的**已消耗量**增加」：
+
+两家平台都没有公开「已耗费 token 数」的接口，因此三条各用可获得的
+最细粒度消耗口径（显示完全不受影响）：
+
+- MiniMax 两条：``/v1/token_plan/remains`` 的额度计数
+  （``total_count`` / ``usage_count``，点数或次数），无计数时退化为
+  ``used_percent`` / ``100 - remaining_percent``。
+- DeepSeek 一条：``满格基准 - 原样余额``（已消耗金额，Decimal 精确），
+  与余额下降严格等价。
+
+全部用 Decimal 无损比较，无阈值：任意幅度的消耗增量都会点亮。
 """
 
 from __future__ import annotations
 
+from decimal import Decimal, InvalidOperation
 from typing import Optional
 
 from PySide6.QtCore import (QObject, QPoint, QRunnable, Qt, QThreadPool, QTimer,
@@ -19,14 +33,22 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 from .api import ApiError, MiniMaxUsageClient, UsageSnapshot
 from .autostart import is_autostart_enabled, set_autostart
 from .config import ConfigStore
-from .deepseek_api import DeepSeekBalanceClient, DeepSeekSnapshot
+from .deepseek_api import (DeepSeekBalanceClient, DeepSeekSnapshot,
+                           balance_to_consumed)
 from .ui.banner import BannerController, KINDS
 from .ui.settings_dialog import SettingsDialog
 
-#: 判定「有消耗」的最小剩余百分比降幅，仅用于 MiniMax 两条。
-#: MiniMax 接口本身只给到百分比，用 0.01 滤掉浮点噪声；
-#: DeepSeek 走 Decimal 原始余额比较，不受此阈值约束。
-CONSUMPTION_EPS = 0.01
+
+def _as_decimal(value) -> Optional[Decimal]:
+    """把判定字典里的值无损转成 Decimal；无法转换返回 None。"""
+    if isinstance(value, Decimal):
+        return value
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        return Decimal(str(value))
+    except (InvalidOperation, ValueError, TypeError):
+        return None
 
 
 # ---------------- 后台查询线程 ----------------
@@ -139,10 +161,14 @@ class Controller(QObject):
         self._tasks: list = []
         #: 当前检测轮次的数据与完成标记
         self._round: dict = {}
-        #: 上一轮各条目的剩余百分比，用于判定「两次检测之间是否发生消耗」
+        #: 上一轮各条目的剩余百分比（仅用于托盘/调试展示，不参与判定）
         self._prev_remaining: dict = {}
-        #: 上一轮 DeepSeek 的**原始精确余额**（Decimal），判定消耗时
-        #: 优先用它做无损比较，避免百分比量化吃掉小额消耗
+        #: 上一轮各条目的「已消耗量」-> (Decimal 值, 口径)。
+        #: 口径是 count / percent / amount，前后两轮不一致时不比较，
+        #: 以免端点回退或配置基准变化造成数值跳变误判。
+        self._prev_consumed: dict = {}
+        #: 上一轮 DeepSeek 的**原始精确余额**（Decimal），
+        #: 作为消耗信号的兜底与调试依据
         self._prev_balance_dec = None
 
         # ---- 定时器 ----
@@ -361,8 +387,9 @@ class Controller(QObject):
         # 作废仍在飞行的旧请求，避免其响应覆盖新配置下的结果
         self._round_id += 1
         self._inflight = False
-        # 数据源或满格基准变了，历史百分比不再可比，重置判定基准
+        # 数据源或满格基准变了，历史消耗量不再可比，重置判定基准
         self._prev_remaining = {}
+        self._prev_consumed = {}
         self._prev_balance_dec = None
 
         self.act_visible_deepseek.setChecked(self.cfg.show_deepseek_bar)
@@ -479,43 +506,71 @@ class Controller(QObject):
                 current["deepseek"] = u.remaining_percent if u.remaining_percent \
                     is not None else 100.0 - (u.used_percent or 0.0)
 
-        # ---- 两次检测之间是否发生消耗 ----
-        # DeepSeek 取接口返回的原始精确余额，而不是换算后的百分比
-        cur_balance = ds.info.exact_balance \
-            if isinstance(ds, DeepSeekSnapshot) and ds.info is not None else None
+        # ---- 组装本轮各条的「已消耗量」（ONAIR 的唯一判据）----
+        # 与上面的显示百分比完全解耦：计数/已用百分比/已消耗金额
+        # 都是「消耗量增加」口径，任意幅度增加即点亮。
+        current_consumed: dict = {}
+        if isinstance(mm, UsageSnapshot) and not mm.error:
+            for kind in ("interval", "weekly"):
+                u = getattr(mm, kind)
+                if u is not None and u.consumed is not None and u.consumed_unit:
+                    current_consumed[kind] = (u.consumed, u.consumed_unit)
+        cur_balance = None
+        if isinstance(ds, DeepSeekSnapshot) and ds.info is not None:
+            cur_balance = ds.info.exact_balance
+            consumed_amount = balance_to_consumed(
+                ds.info, self.cfg.deepseek_full_balance)
+            if consumed_amount is not None:
+                current_consumed["deepseek"] = (consumed_amount, "amount")
         ds_detail = ds.info.detail_text() \
             if isinstance(ds, DeepSeekSnapshot) and ds.info is not None else ""
-        active = self._has_consumption(self._prev_remaining, current,
+
+        # ---- 两次检测之间是否发生消耗 ----
+        active = self._has_consumption(self._prev_consumed, current_consumed,
                                        self._prev_balance_dec, cur_balance)
         self.banners.set_onair(active)
         self._prev_remaining = current
+        self._prev_consumed = current_consumed
         self._prev_balance_dec = cur_balance
         self._update_tray_tooltip(current, ds_detail)
 
     @staticmethod
     def _has_consumption(prev: dict, current: dict,
                          prev_balance=None, cur_balance=None) -> bool:
-        """任意一条剩余额度相对上一轮下降即为「有消耗」。
+        """任意一条的**已消耗量**相对上一轮增加即为「有消耗」。
 
-        - DeepSeek 用 ``prev_balance`` / ``cur_balance``（Decimal 原始余额）
-          精确比较：**任意幅度**的下降都算消耗，不受百分比阈值限制。
-        - MiniMax 两条仍按百分比 + ``CONSUMPTION_EPS`` 比较（接口只给百分比）。
+        ``prev`` / ``current`` 形如 ``{kind: (Decimal 值, 口径)}``，
+        口径为 ``count``（MiniMax 额度点数）、``percent``（MiniMax 已用
+        百分比）或 ``amount``（DeepSeek 已消耗金额）。
+
+        - 全部 Decimal 无损比较，**无阈值**：任意幅度的消耗增量都算。
         - 首次检测没有比较基准，返回 False。
+        - 前后两轮口径不一致（端点回退/配置变更）时该条不比较。
         - 某条本轮缺数据（查询失败/未配置）时不参与判定。
-        - 额度重置/充值导致的上升不算消耗。
+        - 额度窗口重置、充值导致的消耗量下降不算消耗。
+        - ``prev_balance`` / ``cur_balance`` 是 DeepSeek 原样余额兜底：
+          消耗量信号缺失时仍能以任意幅度下降检出消耗。
         """
         if not prev and prev_balance is None:
             return False
-        # DeepSeek：原样余额的精确比较，0.001 元甚至更小的消耗也能检出
-        if prev_balance is not None and cur_balance is not None \
-                and cur_balance < prev_balance:
-            return True
         for kind, now in current.items():
             before = prev.get(kind)
             if before is None:
                 continue
-            if before - now > CONSUMPTION_EPS:
+            try:
+                prev_val, prev_unit = before
+                cur_val, cur_unit = now
+            except (TypeError, ValueError):
+                continue
+            if not cur_unit or prev_unit != cur_unit:
+                continue
+            a, b = _as_decimal(prev_val), _as_decimal(cur_val)
+            if a is not None and b is not None and b > a:
                 return True
+        # 兜底：原样余额的精确比较，0.001 元甚至更小的消耗也能检出
+        if prev_balance is not None and cur_balance is not None \
+                and cur_balance < prev_balance:
+            return True
         return False
 
     def _check_reset_notify(self, snap: UsageSnapshot) -> None:

@@ -20,6 +20,16 @@
 6. 端点在中国区与国际区不同，且历史上存在多个路径，需按序回退。
 
 7. 业务错误码：2062 = 无有效 Token 方案订阅（属于正常状态，非网络故障）。
+
+8. **没有已耗费 token 数的官方接口**。``/v1/token_plan/remains`` 只给额度
+   百分比与 ``*_count`` 计数（计费点数/次数，非原始 token 数）；官方
+   ``/backend/account/token_plan/remains_percent`` 给的是 ``*_used_percent``
+   （已用百分比）。推理响应里的 ``usage.total_tokens`` 属于单次调用，
+   服务端不留存、也不提供历史查询；按量付费 Admin Billing
+   ``/v1/admin/billing/costs`` 是 T+1 账单且明确排除 Token Plan 用量。
+   因此本模块额外产出 ``WindowUsage.consumed`` —— 从响应里能拿到的
+   **最细粒度的已消耗量**（优先计数字段，其次已用百分比），
+   专供 ONAIR 的「消耗增加」判定，不参与任何界面显示。
 """
 
 from __future__ import annotations
@@ -27,6 +37,7 @@ from __future__ import annotations
 import json
 import time
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from typing import Any, Dict, List, Optional
 
 import requests
@@ -88,6 +99,13 @@ class WindowUsage:
     #: 提示面板的附加列文本。有重置倒计时的窗口由 UI 自行格式化；
     #: 没有窗口概念的额度（如 DeepSeek 余额）用它直接给出金额。
     detail: Optional[str] = None
+    #: 本窗口「已消耗量」，仅用于 ONAIR 判定，绝不参与界面显示。
+    #: 优先取响应中的额度计数（点数/次数），没有计数时退化为已用百分比。
+    #: 用 Decimal 保存，避免浮点噪声造成「无消耗却点亮」。
+    consumed: Optional[Decimal] = None
+    #: ``consumed`` 的口径："count"（额度点数）或 "percent"（已用百分比）。
+    #: 只有同一条的前后两轮口径相同才可比，避免端点回退导致数值跳变误判。
+    consumed_unit: str = ""
 
     @property
     def has_usage(self) -> bool:
@@ -307,6 +325,75 @@ def _infer_count_semantics(entry: Dict[str, Any],
     return result
 
 
+def _to_decimal(value: Any) -> Optional[Decimal]:
+    """把计数字段无损转成 Decimal（float 先经 str，避免二进制尾数）。"""
+    if value is None or isinstance(value, bool):
+        return None
+    if isinstance(value, Decimal):
+        return value
+    if isinstance(value, int):
+        return Decimal(value)
+    if isinstance(value, float):
+        return Decimal(str(value))
+    if isinstance(value, str):
+        s = value.strip().rstrip("%").strip()
+        if not s:
+            return None
+        try:
+            return Decimal(s)
+        except InvalidOperation:
+            return None
+    return None
+
+
+def _consumed_value(entry: Dict[str, Any], prefix: str,
+                     count_semantics: str) -> tuple[Optional[Decimal], str]:
+    """从响应提取本窗口的「已消耗量」及口径，供 ONAIR 判定使用。
+
+    这是接口能给出的**最细粒度消耗信号**，优先级：
+
+    1. ``*_total_count`` + ``*_usage_count``：额度计数（计费点数/次数，
+       **不是**原始 token 数）。按 :func:`_infer_count_semantics` 推断出的
+       语义换算：计数表示"剩余"时 ``已消耗 = total - cnt``，
+       表示"已用"时直接取 ``cnt``。粒度通常是 1 个计数单位，
+       比整数百分比灵敏得多。
+    2. ``*_used_percent``：官方 ``remains_percent`` 端点的**已用百分比**。
+    3. ``100 - *_remaining_percent``：现有 ``remains`` 端点的百分比口径。
+
+    ``total_count=0``（实测 general 池常见）视为计数不可用，自动降级。
+    返回 ``(值, "count"|"percent")``；无可用量时返回 ``(None, "")``。
+    """
+    total = _to_decimal(_pick(entry, f"current_{prefix}_total_count",
+                              f"{prefix}_total_count"))
+    cnt = _to_decimal(_pick(entry, f"current_{prefix}_usage_count",
+                            f"{prefix}_usage_count"))
+    if total is not None and cnt is not None and total > 0:
+        used = total - cnt if count_semantics == "remaining" else cnt
+        if used >= 0:
+            return used, "count"
+
+    used_pct = _to_decimal(
+        _pick(entry,
+              f"current_{prefix}_used_percent",
+              f"current_{prefix}_UsedPercent",
+              f"{prefix}_used_percent")
+    )
+    if used_pct is not None:
+        return max(Decimal(0), min(Decimal(100), used_pct)), "percent"
+
+    rem = _parse_percent(
+        _pick(entry,
+              f"current_{prefix}_remaining_percent",
+              f"current_{prefix}_RemainingPercent",
+              f"{prefix}_remaining_percent",
+              f"current_{prefix}_remaining")
+    )
+    if rem is not None:
+        return max(Decimal(0), min(Decimal(100),
+                                  Decimal(100) - Decimal(str(rem)))), "percent"
+    return None, ""
+
+
 def _build_window(entry: Dict[str, Any], prefix: str, label: str, title: str,
                   count_semantics: str = "used") -> Optional[WindowUsage]:
     """构建单个窗口的用量。
@@ -381,6 +468,10 @@ def _build_window(entry: Dict[str, Any], prefix: str, label: str, title: str,
     used_pct = None if remaining is None else round(100.0 - remaining, 1)
     rem_pct = None if remaining is None else round(remaining, 1)
 
+    # 显示口径（上面的百分比）保持不变；consumed 是独立的判定信号，
+    # 优先取未量化的额度计数，因此不受这里 round 到 0.1% 的影响。
+    consumed, consumed_unit = _consumed_value(entry, prefix, count_semantics)
+
     return WindowUsage(
         label=label,
         title=title,
@@ -390,6 +481,8 @@ def _build_window(entry: Dict[str, Any], prefix: str, label: str, title: str,
         reset_at=end,
         window_start=start,
         window_end=end,
+        consumed=consumed,
+        consumed_unit=consumed_unit,
     )
 
 

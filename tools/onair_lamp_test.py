@@ -108,32 +108,45 @@ def main() -> int:
     check(corner.alpha() == 0 or corner.red() < 100,
           "灯为圆角（角落不填充背景色）", str(corner.name()))
 
-    # ================= 3. 消耗判定 =================
-    print("\n=== 两次检测之间的消耗判定 ===")
+    # ================= 3. 消耗判定（已消耗量增加）=================
+    print("\n=== 两次检测之间的消耗判定（消耗量口径）===")
     has = Controller._has_consumption
-    check(not has({}, {"deepseek": 55.0, "interval": 81.0}),
-          "首次检测无比较基准，灯不亮")
-    check(not has({"deepseek": 55.0, "interval": 81.0, "weekly": 71.0},
-                  {"deepseek": 55.0, "interval": 81.0, "weekly": 71.0}),
-          "三条都无变化，灯不亮")
-    check(has({"deepseek": 55.0, "interval": 81.0},
-              {"deepseek": 54.0, "interval": 81.0}),
+    D = Decimal
+    # {kind: (已消耗量, 口径)}，口径 count / percent / amount
+    p0 = {"deepseek": (D("90.000"), "amount"),
+          "interval": (D("19"), "percent"),
+          "weekly": (D("29"), "percent")}
+    check(not has({}, p0), "首次检测无比较基准，灯不亮")
+    check(not has(p0, dict(p0)), "三条消耗量都无变化，灯不亮")
+    check(has(p0, {**p0, "deepseek": (D("90.001"), "amount")}),
           "DeepSeek 余额下降 -> 灯亮")
-    check(has({"deepseek": 55.0, "interval": 81.0},
-              {"deepseek": 55.0, "interval": 80.5}),
+    check(has(p0, {**p0, "interval": (D("19.5"), "percent")}),
           "5 小时窗口消耗 -> 灯亮")
-    check(has({"weekly": 71.0}, {"weekly": 70.9}),
+    check(has({"weekly": (D("29"), "percent")},
+             {"weekly": (D("29.1"), "percent")}),
           "每周窗口消耗 -> 灯亮")
-    check(not has({"interval": 5.0}, {"interval": 100.0}),
-          "窗口重置（额度上升）不算消耗")
-    check(not has({"deepseek": 55.0}, {}),
-          "本轮缺数据时不误判")
-    check(not has({"deepseek": 55.0}, {"deepseek": 55.001}),
-          "浮点噪声不误判")
+    check(has({"interval": (D("120"), "count")},
+              {"interval": (D("121"), "count")}),
+          "额度计数增加 1 个点数即点亮（百分比里看不出来）")
+    check(not has({"interval": (D("80"), "percent")},
+                  {"interval": (D("2"), "percent")}),
+          "窗口重置（消耗量回落）不算消耗")
+    check(has({"interval": (D("2"), "percent")},
+              {"interval": (D("5"), "percent")}),
+          "重置后再次发生消耗仍会点亮")
+    check(not has(p0, {}), "本轮缺数据时不误判")
+    check(not has(p0, {**p0, "deepseek": (D("89.999"), "amount")}),
+          "充值/消耗量下降不误判")
+    check(not has({"interval": (D("19"), "percent")},
+                  {"interval": (D("20"), "count")}),
+          "前后口径不一致时不比较，避免端点回退误判")
+    check(has({"interval": (D("19"), "percent")},
+              {"interval": (D("19.000000001"), "percent")}),
+          "无阈值：任意幅度的消耗增量都算")
 
-    # ---- 原样精度：用 Decimal 余额判定，不受百分比阈值约束 ----
+    # ---- 原样精度：用 Decimal 余额兜底判定，不受百分比量化约束 ----
     print("\n=== 原样余额精度驱动的消耗判定 ===")
-    flat = {"deepseek": 55.0}
+    flat = {"deepseek": (D("90.000"), "amount")}
     check(has(flat, flat, Decimal("110.000"), Decimal("109.999")),
           "0.001 元消耗即可点亮（百分比量化后看不出来）")
     check(has(flat, flat, Decimal("109.876543"), Decimal("109.876542")),

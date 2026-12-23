@@ -29,6 +29,11 @@
    小于 0.2 元的消耗在百分比里会完全消失。
 4. 优先取 CNY 条目；账户只返回 USD 时退而取第一条，并在提示文本中
    用对应货币符号标注，避免把美元数值误标成人民币。
+5. **官方没有 token 用量查询 API**：``/user/balance`` 是唯一公开的账户
+   端点，不含任何 token 数/请求数/时间维度字段；token 明细只存在于网页
+   控制台的私有 ``/api/v0/usage/*``（需网页登录态 userToken，不是 API Key）。
+   因此 ONAIR 判定用 ``满格基准 - 原样余额`` 作为该条的「已消耗金额」，
+   与原样余额的下降严格等价，且能保留到接口给出的任意小数位。
 """
 
 from __future__ import annotations
@@ -239,6 +244,26 @@ def balance_to_usage(info: BalanceInfo,
         reset_at=None,
         detail=info.detail_text(),
     )
+
+
+def balance_to_consumed(info: BalanceInfo,
+                         full_balance: float = DEFAULT_FULL_BALANCE) -> Optional[Decimal]:
+    """该条的「已消耗金额」= 满格基准 - 原样余额，用于 ONAIR 判定。
+
+    与 ``cur_balance < prev_balance`` 完全等价（基准是配置常量，跨轮固定），
+    但把三条统一成「消耗量增加」这一种判据。全程 ``Decimal``，
+    因此 0.001 元甚至小数点后更多位的消耗都能检出。
+    """
+    exact = info.exact_balance
+    if exact is None:
+        return None
+    try:
+        base = Decimal(str(full_balance))
+    except (InvalidOperation, ValueError, TypeError):
+        base = Decimal(str(DEFAULT_FULL_BALANCE))
+    if base <= 0:
+        base = Decimal(str(DEFAULT_FULL_BALANCE))
+    return max(Decimal(0), base - exact)
 
 
 # ---------------- 客户端 ----------------

@@ -25,6 +25,7 @@ SUITES = [
     ("极小 banner 渲染", "tiny_banner_render_test.py", True),
     ("进度条语义与悬停", "bar_semantics_hover_test.py", True),
     ("ONAIR 灯与消耗判定", "onair_lamp_test.py", True),
+    ("消耗量信号与判定", "consumption_signal_test.py", True),
     ("集成测试", "integration_test.py", True),
     ("入口测试", "entry_test.py", True),
     ("真实平台悬停面板", "live_tip_test.py", False),
