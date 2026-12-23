@@ -66,8 +66,11 @@ ONAIR_TEXT = "#000000"        # 黑色 Arial 粗体
 #:
 #: Windows 上窗口矩形之外的区域根本收不到鼠标事件，所以"更宽松的
 #: hover"只能靠宽限实现 —— 而不是靠事件过滤器。
-#: 指针从 banner 划向提示面板时，中间这段空隙也不会让提示闪断。
-HOVER_MARGIN = 48
+#:
+#: 注意这是**离开**判定的容差，只需覆盖指针在窗口边缘的轻微抖动；
+#: 「进入」判定的宽松由扩展热区（hit_pad）保证，两者互不冲突。
+#: 容差过大会让指针明明已经移开、弹窗却还赖着不走。
+HOVER_MARGIN = 16
 
 
 class BannerWindow(QWidget):
@@ -111,9 +114,8 @@ class BannerWindow(QWidget):
         self._tip_timer.timeout.connect(self._show_tip_panel)
 
         # 悬停宽限：鼠标移出 banner 后不立刻收起，改为轮询判断
-        # 指针是否仍停留在「窗口 + 额外余量」的范围内。
-        # 这让悬停判定比窗口矩形宽松得多 —— 指针稍微划出去，
-        # 或者从 banner 移到提示面板上时，提示都不会闪断。
+        # 指针是否仍停留在「窗口 + 少量余量」的范围内，避免边缘抖动。
+        # 轮询只负责**决定何时收起**，绝不重新定位面板。
         self._hover_grace = QTimer(self)
         self._hover_grace.setInterval(60)
         self._hover_grace.timeout.connect(self._check_hover_grace)
@@ -477,7 +479,14 @@ class BannerWindow(QWidget):
                 lbl.setVisible(False)
 
     def _show_tip_panel(self) -> None:
-        """在鼠标位置附近显示提示面板。"""
+        """显示提示面板，并锚定到 banner 窗口附近。
+
+        由延时定时器触发时指针可能已经移开，因此先复核一次悬停状态，
+        避免弹出一个"没人要"的孤儿面板。
+        """
+        if not self._in_hover_zone(QCursor.pos()):
+            self._tip_timer.stop()
+            return
         if self._tip_panel is None:
             self._tip_panel = self._build_tip_panel()
         self._update_tip_panel()
@@ -488,29 +497,39 @@ class BannerWindow(QWidget):
             self._apply_native_blur()
         if not self._tip_tick.isActive():
             self._tip_tick.start()
-        # 定位到鼠标右下角，靠近屏幕边缘时自动翻转
+        # 面板可见期间持续轮询悬停状态。不依赖 leaveEvent 是否送达 ——
+        # 程序化移动光标、窗口层级变化等情况下 Qt 可能不派发 leaveEvent，
+        # 若轮询只在那时启动，弹窗就会一直留在桌面上。
+        if not self._hover_grace.isActive():
+            self._hover_grace.start()
+        # 只在显示时定位一次，之后面板固定不动
         self._position_tip_panel()
 
     def _position_tip_panel(self, anchor: Optional[QPoint] = None) -> None:
-        """把提示面板放到鼠标附近，并保证不出屏。
+        """把提示面板**锚定在 banner 窗口附近**，不跟随光标。
 
-        ``anchor`` 为空时使用当前光标位置。
+        面板以窗口自身几何为基准定位一次：优先放在窗口正上方、左对齐；
+        上方空间不足时改放下方，最后按屏幕可见范围钳制。
+
+        ``anchor`` 仅为兼容旧调用保留（用于选择所在屏幕），不改变
+        「相对窗口定位」这一语义。面板绝不随鼠标移动重定位 —— 否则
+        指针在热区内移动时面板会一直追着光标跑，看起来就像弹窗乱跑
+        且 hover out 之后也不肯消失。
         """
         panel = self._tip_panel
         if panel is None:
             return
-        cursor = QPoint(anchor) if anchor is not None else QCursor.pos()
-        screen = QApplication.screenAt(cursor) or QApplication.primaryScreen()
+        r = self.frameGeometry()
+        w, h = panel.width(), panel.height()
+        ref = anchor if anchor is not None else r.center()
+        screen = QApplication.screenAt(QPoint(ref)) or QApplication.primaryScreen()
         geo = screen.availableGeometry() if screen else None
 
-        x = cursor.x() + 14
-        y = cursor.y() + 18
+        x = r.left()
+        y = r.top() - h - 8
+        if geo is not None and y < geo.top():
+            y = r.bottom() + 8
         if geo is not None:
-            w, h = panel.width(), panel.height()
-            if x + w > geo.right():
-                x = cursor.x() - w - 14
-            if y + h > geo.bottom():
-                y = cursor.y() - h - 18
             x = max(geo.left(), min(x, geo.right() - w))
             y = max(geo.top(), min(y, geo.bottom() - h))
         panel.move(x, y)
@@ -518,14 +537,16 @@ class BannerWindow(QWidget):
     def _hide_tip_panel(self) -> None:
         if self._tip_panel is not None and self._tip_panel.isVisible():
             self._tip_panel.hide()
+        self._tip_timer.stop()
         self._tip_tick.stop()
         self._hover_grace.stop()
 
     def _in_hover_zone(self, pos: QPoint) -> bool:
-        """判断全局坐标是否落在「宽松悬停区」内。
+        """判断全局坐标是否落在「悬停区」内。
 
-        宽松悬停区 = 窗口矩形向外再扩展 ``hover_margin`` 像素。
-        这样指针即使划出 banner 一小段距离，提示也不会立刻消失。
+        悬停区 = 窗口矩形向外扩展 ``HOVER_MARGIN`` 像素，用来容忍
+        指针在窗口边缘的轻微抖动。扩展热区（hit_pad）已经在窗口矩形内，
+        因此进入判定依旧宽松，而离开判定保持收紧。
         """
         m = HOVER_MARGIN
         r = self.frameGeometry()
@@ -533,19 +554,20 @@ class BannerWindow(QWidget):
                 and r.top() - m <= pos.y() <= r.bottom() + m)
 
     def _check_hover_grace(self) -> None:
-        """轮询：指针是否已彻底离开宽松悬停区。"""
+        """轮询：指针一旦离开悬停区就立刻收起提示。
+
+        这里**只做收起判定**，不重新定位面板。旧实现会把"指针落在
+        提示面板矩形内"也算作悬停 —— 但面板设了
+        ``WA_TransparentForMouseEvents``，用户永远不会真的悬停在它
+        上面；而面板原先又定位在光标右下角，光标一移动就极易落进
+        面板矩形，形成"弹窗怎么也不消失"的死循环。
+        """
         if self._tip_panel is None or not self._tip_panel.isVisible():
             self._hover_grace.stop()
             return
-        cursor = QCursor.pos()
-        # 指针在 banner 上，或在提示面板上，都算还在悬停
-        if self._in_hover_zone(cursor):
-            self._position_tip_panel()
-            return
-        if self._tip_panel.geometry().contains(cursor):
+        if self._in_hover_zone(QCursor.pos()):
             return
         self._hide_tip_panel()
-        self._hover_grace.stop()
 
     # ---------------- 绘制 ----------------
 
@@ -694,11 +716,11 @@ class BannerWindow(QWidget):
         super().enterEvent(event)
 
     def leaveEvent(self, event) -> None:
-        # 不立刻收起：启动宽限轮询，若指针只是稍微划出去（或移到提示面板上），
-        # 提示保持不变。判定见 _check_hover_grace。
+        # 已经跑远则立即收起，不留在桌面上；只是轻微划出边缘时
+        # 交给 _hover_grace 轮询（面板可见期间一直在跑）处理，避免抖动闪断。
         if self._tip_panel is not None and self._tip_panel.isVisible():
-            if not self._hover_grace.isActive():
-                self._hover_grace.start()
+            if not self._in_hover_zone(QCursor.pos()):
+                self._hide_tip_panel()
         else:
             self._tip_timer.stop()
         super().leaveEvent(event)
@@ -708,9 +730,8 @@ class BannerWindow(QWidget):
             self.move(event.globalPosition().toPoint() - self._drag_offset)
             event.accept()
         else:
-            # 鼠标在热区内移动时，面板跟着走，避免"指针滑出面板就消失"
-            if self._tip_panel is not None and self._tip_panel.isVisible():
-                self._position_tip_panel()
+            # 面板锚定在窗口附近，鼠标在热区内移动时不重定位，
+            # 否则弹窗会一直追着光标跑。
             super().mouseMoveEvent(event)
 
     # ---------------- 位置 ----------------

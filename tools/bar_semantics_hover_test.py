@@ -15,6 +15,7 @@ from __future__ import annotations
 import os
 import sys
 import time
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "src"))
@@ -160,9 +161,9 @@ def main() -> int:
     print(f"  分钟级: {lines}")
     check(lines[1].endswith("m"), "不足 1 小时用分钟单位", lines[1])
 
-    # ================= 3. 悬停宽松度 =================
-    print("\n=== 悬停判定更宽松 ===")
-    check(HOVER_MARGIN >= 32, "悬停宽限边距足够大",
+    # ================= 3. 悬停判定 =================
+    print("\n=== 悬停判定：进入宽松、离开收紧 ===")
+    check(8 <= HOVER_MARGIN <= 32, "离开容差收紧（弹窗不会赖着不走）",
           f"{HOVER_MARGIN}px")
 
     # 指针在窗口内 -> 判定为悬停区
@@ -183,8 +184,10 @@ def main() -> int:
     check(not win2._in_hover_zone(far),
           "远离窗口后不再是悬停区")
 
-    # 面板存在性
-    win2._show_tip_panel()
+    # 面板存在性：模拟指针停留在窗口内
+    hover_pos = rect.center()
+    with patch("mmwatch.ui.banner.QCursor.pos", return_value=hover_pos):
+        win2._show_tip_panel()
     check(win2._tip_panel is not None, "自定义提示面板已创建")
     check(win2._tip_panel.isVisible(), "提示面板可见")
     check(len(win2._tip_labels) == 3, "面板含三个标签", str(len(win2._tip_labels)))
@@ -197,6 +200,43 @@ def main() -> int:
     check(win2._tip_panel.testAttribute(
         Qt.WidgetAttribute.WA_TransparentForMouseEvents),
         "提示面板不拦截鼠标事件")
+
+    # ================= 3b. 回归：弹窗不跟随鼠标、hover out 即消失 =========
+    print("\n=== 回归：面板锚定窗口 / 移出即收起 ===")
+    panel = win2._tip_panel
+    anchored = panel.pos()
+    with patch("mmwatch.ui.banner.QCursor.pos",
+               return_value=QPoint(rect.left() + 20, rect.top() + 20)):
+        win2._position_tip_panel()
+    check(panel.pos() == anchored, "面板锚定窗口，光标移动时不重定位")
+    br = win2.frameGeometry()
+    check(abs(panel.x() - br.left()) <= 40,
+          "面板与窗口左对齐锚定", f"{panel.x()} vs {br.left()}")
+    check(panel.y() <= br.top() + 40,
+          "面板位于窗口上方或紧邻下方", f"y={panel.y()} top={br.top()}")
+
+    # 面板是鼠标穿透的，指针落在它上面不应算作仍在悬停
+    inside_panel = QPoint(panel.x() + panel.width() // 2,
+                          panel.y() + panel.height() // 2)
+    check(not win2._in_hover_zone(inside_panel),
+          "面板矩形不属于悬停区（面板鼠标穿透）")
+    with patch("mmwatch.ui.banner.QCursor.pos", return_value=inside_panel):
+        win2._check_hover_grace()
+    check(not panel.isVisible(), "指针落在面板上也不会让弹窗赖着不走")
+
+    # 正常 hover out：指针远离悬停区，轮询应立刻收起
+    with patch("mmwatch.ui.banner.QCursor.pos", return_value=hover_pos):
+        win2._show_tip_panel()
+    check(panel.isVisible(), "重新悬停可再次弹出")
+    check(win2._hover_grace.isActive(),
+          "面板可见期间持续轮询（不依赖 leaveEvent 送达）")
+    far_pos = QPoint(rect.right() + HOVER_MARGIN + 20, rect.center().y())
+    with patch("mmwatch.ui.banner.QCursor.pos", return_value=far_pos):
+        win2._check_hover_grace()
+    check(not panel.isVisible(), "hover out 后面板立即消失")
+    check(not win2._hover_grace.isActive(), "宽限轮询已停止")
+    check(not win2._tip_tick.isActive(), "倒计时刷新已停止")
+
     win2._hide_tip_panel()
     check(not win2._tip_panel.isVisible(), "提示面板可隐藏")
 

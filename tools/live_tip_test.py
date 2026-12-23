@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "src"))
 
 from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtGui import QCursor  # noqa: E402
 from PySide6.QtWidgets import QApplication  # noqa: E402
 
 from mmwatch.api import UsageSnapshot, WindowUsage  # noqa: E402
@@ -82,6 +83,10 @@ def main() -> int:
     win.move(120, 120)
     win.show()
 
+    # 真实地把光标移到 banner 上（测试结束后恢复），让悬停判定走真实路径
+    original_cursor = QCursor.pos()
+    QCursor.setPos(win.frameGeometry().center())
+
     now = int(time.time() * 1000)
     win.update_usage(UsageSnapshot(
         interval=WindowUsage("5h", "5 小时窗口", 19.0, 81.0, False,
@@ -132,7 +137,7 @@ def main() -> int:
     check(win._tip_bg_label is None if hasattr(win, "_tip_bg_label") else True,
           "无抓屏底图残留")
 
-    # 面板应出现在 banner 附近 —— 用 banner 内的锚点定位来验证
+    # 面板锚定在 banner 附近；anchor 只用来选屏幕，不再决定位置
     anchor = QPoint(win.x() + 30, win.y() + 5)
     win._position_tip_panel(anchor)
     app.processEvents()
@@ -144,10 +149,32 @@ def main() -> int:
         br = win.frameGeometry()
         dist = max(abs(pr.left - br.left()), abs(pr.top - br.top()))
         print(f"       面板与 banner 的最大坐标差: {dist}px")
-        check(dist < 120, "面板出现在 banner 附近", f"{dist}px")
-        # 面板应在 banner 的右下侧（默认偏移 +14/+18）
-        check(pr.left >= br.left() - 40 and pr.top >= br.top() - 40,
-              "面板定位在 banner 附近且不偏离太远")
+        check(dist < 160, "面板出现在 banner 附近", f"{dist}px")
+        check(abs(pr.left - br.left()) <= 4,
+              "面板与窗口左对齐锚定", f"{pr.left} vs {br.left()}")
+        check(pr.bottom <= br.top() + 4 or pr.top >= br.bottom() - 4,
+              "面板位于窗口上方或下方且不重叠")
+
+    # 回归：光标在 banner 内移动时，面板不得跟着乱跑
+    QCursor.setPos(QPoint(win.x() + 60, win.y() + 20))
+    app.processEvents()
+    time.sleep(0.2)
+    app.processEvents()
+    found_move = [w for w in list_windows() if w[0] == hwnd]
+    if found and found_move:
+        before = (found[0][3].left, found[0][3].top)
+        after = (found_move[0][3].left, found_move[0][3].top)
+        check(before == after,
+              "光标移动后面板保持锚定，不跟随乱跑",
+              f"{before} -> {after}")
+
+    # 回归：hover out 后面板必须自动消失
+    QCursor.setPos(QPoint(10, 10))
+    app.processEvents()
+    time.sleep(0.35)
+    app.processEvents()
+    check(not panel.isVisible(), "真实平台：hover out 后面板自动消失")
+    check(not win._hover_grace.isActive(), "宽限轮询已停止")
 
     # 面板样式（深色半透明底）
     style = panel.styleSheet()
@@ -159,10 +186,12 @@ def main() -> int:
         Qt.WidgetAttribute.WA_TransparentForMouseEvents),
         "面板不拦截鼠标")
 
-    # 隐藏
+    # 隐藏（幂等）
     win._hide_tip_panel()
     app.processEvents()
     check(not panel.isVisible(), "面板可隐藏")
+
+    QCursor.setPos(original_cursor)
 
     print(f"\n{'=' * 52}")
     if FAILED:
