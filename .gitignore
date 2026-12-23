@@ -29,8 +29,9 @@ htmlcov/
 *.log
 
 # ---- 本地工具数据 ----
-# WorkBuddy 的项目记忆与本地配置，不属于项目代码
+# WorkBuddy 的项目记忆、媒体占位元文件与本地配置，不属于项目代码
 .workbuddy/
+*.miora
 
 # ---- 编辑器 / 操作系统 ----
 .vscode/
