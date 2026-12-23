@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+from decimal import Decimal
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "src"))
@@ -50,7 +51,11 @@ def main() -> int:
     check(u.remaining_percent == 55.0,
           "110 元 / 200 元 = 55%", str(u.remaining_percent))
     check(u.used_percent == 45.0, "已用 45%", str(u.used_percent))
-    check(u.detail == "¥110", "提示文本为金额", str(u.detail))
+    check(u.detail == "¥110.00", "提示文本原样保留接口精度", str(u.detail))
+    check(info.balance_raw == "110.00", "原始金额文本已保存",
+          str(info.balance_raw))
+    check(info.balance_dec == Decimal("110.00"), "精确十进制值已保存",
+          str(info.balance_dec))
     check(u.reset_at is None, "余额没有窗口重置时间")
 
     # ---- 2. 满格基准与钳制 ----
@@ -98,7 +103,39 @@ def main() -> int:
     check(multi.currency == "CNY" and multi.balance == 120.0,
           "多币种时优先取 CNY", f"{multi.currency} {multi.balance}")
     usd = balance_to_usage(BalanceInfo(balance=42.5, currency="USD"))
-    check(usd.detail == "$42", "USD 用 $ 标注", str(usd.detail))
+    check(usd.detail == "$42.5", "USD 用 $ 标注且不丢小数", str(usd.detail))
+
+    # ---- 5b. 小数点后两位甚至更多：原样获取 ----
+    print("\n=== 高精度余额原样保留 ===")
+    for raw, expect_pct in [
+        ("109.876543", 54.9382715),
+        ("109.876543210987654321", 54.938271605493824),
+        ("9.0050", 4.5025),
+    ]:
+        hi = parse_balance_payload(
+            {"balance_infos": [{"currency": "CNY", "total_balance": raw}]})
+        hu = balance_to_usage(hi)
+        print(f"    {raw} -> dec={hi.balance_dec} detail={hu.detail} "
+              f"pct={hu.remaining_percent}")
+        check(hi.balance_dec == Decimal(raw), f"{raw[:12]}… 精确值无损",
+              str(hi.balance_dec))
+        check(hi.balance_raw == raw, f"{raw[:12]}… 原始文本原样",
+              str(hi.balance_raw))
+        check(hu.detail == f"¥{raw}", f"{raw[:12]}… 提示文本不截断小数位",
+              str(hu.detail))
+        check(abs(hu.remaining_percent - expect_pct) < 1e-9,
+              f"{raw[:12]}… 百分比未量化到 0.1%",
+              str(hu.remaining_percent))
+
+    # 极小消耗必须在换算后的百分比上留下差异
+    p1 = balance_to_usage(parse_balance_payload(
+        {"balance_infos": [{"total_balance": "110.000"}]}))
+    p2 = balance_to_usage(parse_balance_payload(
+        {"balance_infos": [{"total_balance": "109.999"}]}))
+    diff = p1.remaining_percent - p2.remaining_percent
+    check(0.0004 < diff < 0.0006,
+          "0.001 元消耗在百分比上仍可辨识（未被 round 吃掉）",
+          f"差={diff}")
 
     # ---- 6. 错误与异常结构 ----
     try:

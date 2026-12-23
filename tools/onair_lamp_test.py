@@ -13,6 +13,7 @@ from __future__ import annotations
 import os
 import sys
 import tempfile
+from decimal import Decimal
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(
     os.path.abspath(__file__))), "src"))
@@ -130,6 +131,27 @@ def main() -> int:
     check(not has({"deepseek": 55.0}, {"deepseek": 55.001}),
           "浮点噪声不误判")
 
+    # ---- 原样精度：用 Decimal 余额判定，不受百分比阈值约束 ----
+    print("\n=== 原样余额精度驱动的消耗判定 ===")
+    flat = {"deepseek": 55.0}
+    check(has(flat, flat, Decimal("110.000"), Decimal("109.999")),
+          "0.001 元消耗即可点亮（百分比量化后看不出来）")
+    check(has(flat, flat, Decimal("109.876543"), Decimal("109.876542")),
+          "小数点后 6 位的微小消耗也能点亮")
+    check(not has(flat, flat, Decimal("110.000"), Decimal("110.000")),
+          "余额完全相同则不点亮")
+    check(not has(flat, flat, Decimal("110.000"), Decimal("120.000")),
+          "充值/额度上升不算消耗")
+    check(not has(flat, flat, Decimal("110.000"), None),
+          "本轮 DeepSeek 缺数据时不参与判定")
+    check(not has({}, {}, None, Decimal("109.999")),
+          "首轮无基准不点亮")
+    # 提示文本应原样带出接口精度
+    precise = balance_to_usage(BalanceInfo(
+        balance_dec=Decimal("109.876543"), balance_raw="109.876543"))
+    check(precise.detail == "¥109.876543",
+          "提示携带原样余额文本", str(precise.detail))
+
     # ================= 4. 轮次聚合 =================
     print("\n=== 两路结果按轮次聚合 ===")
     tmp = tempfile.mkdtemp(prefix="mmwatch_onair_")
@@ -177,6 +199,21 @@ def main() -> int:
     ctrl._on_mm_result(mm, 3)
     ctrl._on_ds_result(ds2, 3)
     check(w._onair is False, "第三轮无消耗后灯熄灭")
+
+    # 第四轮：余额只降 0.001 元（百分比从 50% -> 49.9995%，
+    # 旧实现 round 到 0.1% 后完全看不出），仍应判定为有消耗
+    ctrl._round_id = 4
+    ctrl._round = {"minimax": None, "deepseek": None,
+                   "mm_done": False, "ds_done": False}
+    ds3 = DeepSeekSnapshot(info=BalanceInfo(balance=99.999),
+                           usage=balance_to_usage(BalanceInfo(balance=99.999)))
+    ctrl._on_mm_result(mm, 4)
+    ctrl._on_ds_result(ds3, 4)
+    check(w._onair is True, "集成：0.001 元的小额消耗也点亮 ONAIR")
+    check(ctrl._prev_balance_dec == Decimal("99.999"),
+          "上一轮原始余额已按 Decimal 记录", str(ctrl._prev_balance_dec))
+    check("¥99.999" in ctrl.tray.toolTip(),
+          "托盘提示带出原样余额精度", ctrl.tray.toolTip())
 
     # 过期轮次被丢弃
     ctrl._on_mm_result(mm, 99)

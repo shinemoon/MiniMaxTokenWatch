@@ -322,10 +322,11 @@ class BannerWindow(QWidget):
     def _line_text(self, kind: str) -> str:
         """构造单个条目的提示行。
 
-        格式形如 ``5H: 81%, 2.1h`` 或 ``DS: 55%, ¥110`` ——
+        格式形如 ``5H: 81%, 2.1h`` 或 ``DS: 55%, ¥110.00`` ——
         百分比为**剩余**额度，与进度条填充长度严格对应（条越满，剩余越多）。
         有窗口重置时间的条目显示倒计时；DeepSeek 余额没有窗口概念，
-        改用 ``WindowUsage.detail`` 给出的金额文本。
+        改用 ``WindowUsage.detail`` 给出的金额文本 —— 该文本由
+        ``Decimal`` 原文生成，原样保留接口返回的全部小数位。
         """
         tag = SHORT_TITLES[kind]
         err = self.errors.get(kind)

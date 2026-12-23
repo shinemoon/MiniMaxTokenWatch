@@ -23,8 +23,9 @@ from .deepseek_api import DeepSeekBalanceClient, DeepSeekSnapshot
 from .ui.banner import BannerController, KINDS
 from .ui.settings_dialog import SettingsDialog
 
-#: 判定「有消耗」的最小剩余百分比降幅。
-#: 两个来源的百分比都量化到 0.1%，因此 0.01 足以滤掉浮点噪声。
+#: 判定「有消耗」的最小剩余百分比降幅，仅用于 MiniMax 两条。
+#: MiniMax 接口本身只给到百分比，用 0.01 滤掉浮点噪声；
+#: DeepSeek 走 Decimal 原始余额比较，不受此阈值约束。
 CONSUMPTION_EPS = 0.01
 
 
@@ -140,6 +141,9 @@ class Controller(QObject):
         self._round: dict = {}
         #: 上一轮各条目的剩余百分比，用于判定「两次检测之间是否发生消耗」
         self._prev_remaining: dict = {}
+        #: 上一轮 DeepSeek 的**原始精确余额**（Decimal），判定消耗时
+        #: 优先用它做无损比较，避免百分比量化吃掉小额消耗
+        self._prev_balance_dec = None
 
         # ---- 定时器 ----
         self._timer = QTimer(self)
@@ -359,6 +363,7 @@ class Controller(QObject):
         self._inflight = False
         # 数据源或满格基准变了，历史百分比不再可比，重置判定基准
         self._prev_remaining = {}
+        self._prev_balance_dec = None
 
         self.act_visible_deepseek.setChecked(self.cfg.show_deepseek_bar)
         self.act_visible_interval.setChecked(self.cfg.show_interval_bar)
@@ -475,21 +480,36 @@ class Controller(QObject):
                     is not None else 100.0 - (u.used_percent or 0.0)
 
         # ---- 两次检测之间是否发生消耗 ----
-        active = self._has_consumption(self._prev_remaining, current)
+        # DeepSeek 取接口返回的原始精确余额，而不是换算后的百分比
+        cur_balance = ds.info.exact_balance \
+            if isinstance(ds, DeepSeekSnapshot) and ds.info is not None else None
+        ds_detail = ds.info.detail_text() \
+            if isinstance(ds, DeepSeekSnapshot) and ds.info is not None else ""
+        active = self._has_consumption(self._prev_remaining, current,
+                                       self._prev_balance_dec, cur_balance)
         self.banners.set_onair(active)
         self._prev_remaining = current
-        self._update_tray_tooltip(current)
+        self._prev_balance_dec = cur_balance
+        self._update_tray_tooltip(current, ds_detail)
 
     @staticmethod
-    def _has_consumption(prev: dict, current: dict) -> bool:
+    def _has_consumption(prev: dict, current: dict,
+                         prev_balance=None, cur_balance=None) -> bool:
         """任意一条剩余额度相对上一轮下降即为「有消耗」。
 
-        - 首次检测（prev 为空）无比较基准，返回 False。
+        - DeepSeek 用 ``prev_balance`` / ``cur_balance``（Decimal 原始余额）
+          精确比较：**任意幅度**的下降都算消耗，不受百分比阈值限制。
+        - MiniMax 两条仍按百分比 + ``CONSUMPTION_EPS`` 比较（接口只给百分比）。
+        - 首次检测没有比较基准，返回 False。
         - 某条本轮缺数据（查询失败/未配置）时不参与判定。
-        - 额度重置导致的上升不算消耗。
+        - 额度重置/充值导致的上升不算消耗。
         """
-        if not prev:
+        if not prev and prev_balance is None:
             return False
+        # DeepSeek：原样余额的精确比较，0.001 元甚至更小的消耗也能检出
+        if prev_balance is not None and cur_balance is not None \
+                and cur_balance < prev_balance:
+            return True
         for kind, now in current.items():
             before = prev.get(kind)
             if before is None:
@@ -513,12 +533,18 @@ class Controller(QObject):
                 self.tray.showMessage(title, msg, QSystemTrayIcon.MessageIcon.Information, 5000)
             self._last_reset_at[kind] = w.reset_at
 
-    def _update_tray_tooltip(self, current: dict) -> None:
-        """更新托盘提示，与悬停提示保持同一套「剩余额度」语义。"""
+    def _update_tray_tooltip(self, current: dict, ds_detail: str = "") -> None:
+        """更新托盘提示，与悬停提示保持同一套「剩余额度」语义。
+
+        DeepSeek 额外附上原样余额文本，方便直接读到接口精度。
+        """
         parts = []
         for tag, kind in (("DS", "deepseek"), ("5H", "interval"), ("1W", "weekly")):
             if kind in current:
-                parts.append(f"{tag}: {current[kind]:.0f}%")
+                text = f"{tag}: {current[kind]:.0f}%"
+                if kind == "deepseek" and ds_detail:
+                    text += f" ({ds_detail})"
+                parts.append(text)
         text = "额度用量监控"
         if parts:
             text += " — " + " / ".join(parts)
