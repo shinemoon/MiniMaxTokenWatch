@@ -1,8 +1,8 @@
 """集成测试：验证控制器组装、窗口独立性与配置持久化。
 
-针对新版单窗口双进度条结构：
-- 一个顶层窗口承载两条进度条
-- 拖动时两条一起移动
+针对单窗口三条进度条 + ONAIR 灯结构：
+- 一个顶层窗口承载三条进度条与左侧灯
+- 拖动时整体一起移动
 - 悬停提示包含窗口名 / 已用 / 剩余 / 重置时间
 """
 
@@ -29,7 +29,8 @@ def main():
     cfg_file = os.path.join(tmpdir, "config.json")
 
     store = ConfigStore(cfg_file)
-    store.update({"api_key": "sk-dummy", "refresh_interval": 15})
+    # 刻意不配置 API Key，避免后台线程发真实网络请求污染测试输出
+    store.update({"refresh_interval": 15})
 
     ctrl = Controller(app, store)
 
@@ -55,35 +56,35 @@ def main():
         "缺少透明背景属性"
     print("  [OK] 窗口标志正确（无边框/置顶/透明背景）")
 
-    # 4) 两条进度条同处一个窗口 —— 天然一起移动
-    assert len(w._visible_kinds) == 2, w._visible_kinds
-    assert w._visible_kinds == ["interval", "weekly"], w._visible_kinds
-    h_two = w.height()
+    # 4) 三条进度条同处一个窗口 —— 天然一起移动
+    assert len(w._visible_kinds) == 3, w._visible_kinds
+    assert w._visible_kinds == ["deepseek", "interval", "weekly"], w._visible_kinds
+    h_three = w.height()
 
     w.move(321, 234)
     ctrl.banners.on_moved(321, 234)
     reloaded = ConfigStore(cfg_file)
     assert reloaded.get("pos_bars") == [321, 234], reloaded.get("pos_bars")
-    print("  [OK] 两条进度条位于同一窗口，位置整体持久化")
+    print("  [OK] 三条进度条与灯位于同一窗口，位置整体持久化")
 
     # 5) 位置恢复
     w.restore_position([100, 120])
     assert (w.x(), w.y()) == (100, 120), (w.x(), w.y())
     print("  [OK] 位置恢复")
 
-    # 6) 隐藏其中一条后，窗口高度应减小（只剩一条）
+    # 6) 隐藏其中一条后，窗口高度应减小（只剩两条）
     store.update({"show_weekly_bar": False})
     ctrl.on_settings_changed(store.cfg.to_dict())
-    assert len(w._visible_kinds) == 1, w._visible_kinds
-    assert w.height() < h_two, (w.height(), h_two)
-    print(f"  [OK] 隐藏一条后窗口高度自适应 ({h_two} -> {w.height()})")
+    assert len(w._visible_kinds) == 2, w._visible_kinds
+    assert w.height() < h_three, (w.height(), h_three)
+    print(f"  [OK] 隐藏一条后窗口高度自适应 ({h_three} -> {w.height()})")
 
-    # 7) 恢复两条
+    # 7) 恢复三条
     store.update({"show_weekly_bar": True})
     ctrl.on_settings_changed(store.cfg.to_dict())
-    assert len(w._visible_kinds) == 2
-    assert w.height() == h_two, (w.height(), h_two)
-    print("  [OK] 恢复两条后高度复原")
+    assert len(w._visible_kinds) == 3
+    assert w.height() == h_three, (w.height(), h_three)
+    print("  [OK] 恢复三条后高度复原")
 
     # 8) 悬停提示内容
     # reset_at 用「相对当前时间」构造，避免固定时间戳过期导致
@@ -97,27 +98,27 @@ def main():
     )
     ctrl.banners.update_usage(snap)
     tip = w.toolTip()
-    # 提示简化为两行短格式：``5H: 81%, 2.1h`` / ``1W: 71%, 3.2d``
+    # 提示三行短格式：DS / 5H / 1W
     lines = [ln for ln in tip.splitlines() if ln.strip()]
-    assert len(lines) == 2, f"提示应为两行: {tip!r}"
-    assert lines[0].startswith("5H:"), lines[0]
-    assert lines[1].startswith("1W:"), lines[1]
-    assert "81%" in lines[0], lines[0]
-    assert "71%" in lines[1], lines[1]
+    assert len(lines) == 3, f"提示应为三行: {tip!r}"
+    assert lines[1].startswith("5H:"), lines[1]
+    assert lines[2].startswith("1W:"), lines[2]
+    assert "81%" in lines[1], lines[1]
+    assert "71%" in lines[2], lines[2]
     # 时间单位：5 小时窗口用 h，每周窗口用 d
-    assert lines[0].endswith("h") or lines[0].endswith("m"), lines[0]
-    assert lines[1].endswith("d") or lines[1].endswith("h"), lines[1]
-    print("  [OK] 悬停提示为两行短格式 (5H/1W + 百分比 + 倒计时)")
-    print(f"       {lines[0]}  |  {lines[1]}")
+    assert lines[1].endswith("h") or lines[1].endswith("m"), lines[1]
+    assert lines[2].endswith("d") or lines[2].endswith("h"), lines[2]
+    print("  [OK] 悬停提示为三行短格式 (DS/5H/1W + 百分比 + 倒计时)")
+    print(f"       {lines[0]}  |  {lines[1]}  |  {lines[2]}")
 
     # 9) 常驻界面不含文字：窗口 = 视觉层(边距*2 + 条高*N + 间距) + 上下热区
-    expect_h = (w._margin * 2 + w._bar_h * 2 + w._gap) + w._hit_pad * 2
+    expect_h = (w._margin * 2 + w._bar_h * 3 + w._gap * 2) + w._hit_pad * 2
     assert w.height() == expect_h, (w.height(), expect_h)
     print(f"  [OK] 窗口高度 = 视觉层({w._visual_h}px) + 热区({w._hit_pad}*2) "
           f"= {w.height()}px")
 
     # 9b) 命中热区应显著大于条形本身 —— 这正是"好选中"的关键
-    bar_area = w._bar_w * w._bar_h * 2
+    bar_area = w._bar_w * w._bar_h * 3
     hit_area = w.width() * w.height()
     assert hit_area > bar_area * 2, \
         f"命中区域({hit_area}px²) 应显著大于条形面积({bar_area}px²)"

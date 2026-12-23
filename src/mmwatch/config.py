@@ -38,7 +38,12 @@ DEFAULTS: Dict[str, Any] = {
     "refresh_interval": 60,      # 秒
     "timeout": 15,               # 单次请求超时（秒）
 
+    # DeepSeek 余额查询（与 MiniMax 并行）
+    "deepseek_api_key": "",
+    "deepseek_full_balance": 200.0,  # 余额达到该金额即 100%（满格）
+
     # --- 显示 ---
+    "show_deepseek_bar": True,   # DeepSeek 余额（最上方）
     "show_interval_bar": True,   # 5 小时窗口
     "show_weekly_bar": True,     # 每周窗口
     "scale": 1.0,                # 整体缩放
@@ -118,6 +123,10 @@ class AppConfig:
     refresh_interval: int = 60
     timeout: int = 15
 
+    deepseek_api_key: str = ""
+    deepseek_full_balance: float = 200.0
+
+    show_deepseek_bar: bool = True
     show_interval_bar: bool = True
     show_weekly_bar: bool = True
     scale: float = 1.0

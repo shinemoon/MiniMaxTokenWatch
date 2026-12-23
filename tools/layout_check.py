@@ -38,11 +38,14 @@ def render(win):
 def analyze(win, label, expect_color=None):
     img = render(win)
     w, h = img.width(), img.height()
+    # 只在进度条列区间内统计，排除左侧 ONAIR 灯（亮起时是橙色，
+    # 会被误判成第三条进度条的彩色填充）
+    x0 = win._bar_rects[win._visible_kinds[0]][0]
 
     colored = []   # 高饱和 = 条形填充
     bright = []    # 高亮度低饱和 = 轨道描边
     for y in range(h):
-        for x in range(w):
+        for x in range(x0, w):
             c = img.pixelColor(x, y)
             if c.alpha() < 30:
                 continue
@@ -76,7 +79,12 @@ def analyze(win, label, expect_color=None):
             spans.append([y, y])
     print(f"      条形行区间: {spans}")
 
-    expected_spans = len(win._visible_kinds)
+    # 有可用数据且剩余>0 的条才会有彩色填充
+    expected_spans = sum(
+        1 for k in win._visible_kinds
+        if (win.usages.get(k) and win.usages[k].has_usage
+            and not win.usages[k].unlimited and not win.errors.get(k)
+            and (win.usages[k].remaining_percent or 0) > 0))
     assert len(spans) == expected_spans, \
         f"{label}: 期望 {expected_spans} 条，实际 {len(spans)} -> {spans}"
 
@@ -135,7 +143,8 @@ def main():
     win.update_usage(snap_full)
     img = analyze(win, "额度充足", expect_color="#30a46c")
     # 额度充足时填充应从左端一直延伸到右端
-    xs = [x for y in range(img.height()) for x in range(img.width())
+    xs = [x for y in range(img.height())
+          for x in range(win._bar_rects[win._visible_kinds[0]][0], img.width())
           if (lambda c: c.alpha() > 200 and max(c.red(), c.green(), c.blue())
               - min(c.red(), c.green(), c.blue()) > 60)(img.pixelColor(x, y))]
     # 条形右端 = 左边距 + 条宽（热区内缩后的实际位置）
@@ -156,7 +165,9 @@ def main():
     win_e.update_usage(snap_empty)
     win_e.repaint()
     img_e = render(win_e)
-    colored_e = [x for y in range(img_e.height()) for x in range(img_e.width())
+    colored_e = [x for y in range(img_e.height())
+                 for x in range(win_e._bar_rects[win_e._visible_kinds[0]][0],
+                                img_e.width())
                  if (lambda c: c.alpha() > 200 and max(c.red(), c.green(), c.blue())
                      - min(c.red(), c.green(), c.blue()) > 60)(img_e.pixelColor(x, y))]
     assert not colored_e, \
@@ -164,7 +175,8 @@ def main():
     print("  [OK] 额度耗尽时条完全为空（空=0%）")
 
     # 只显示一条
-    cfg_one = AppConfig.from_dict({"api_key": "k", "show_weekly_bar": False})
+    cfg_one = AppConfig.from_dict({"api_key": "k", "show_deepseek_bar": False,
+                                   "show_weekly_bar": False})
     win = BannerWindow(cfg_one)
     win.update_usage(snap)
     analyze(win, "单条")

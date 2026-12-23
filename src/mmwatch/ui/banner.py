@@ -2,13 +2,15 @@
 
 设计要点：
 
-- **无面板**：不绘制圆角底板，窗口本体只有两条进度条本身。
+- **无面板**：不绘制圆角底板，窗口本体只有进度条本身与左侧 ONAIR 灯。
   为了让轨道在任何壁纸上都能辨识，轨道采用"半透明浅色 + 深色描边"的双层绘制，
   而不是单一颜色填充——否则在深色壁纸上浅色轨道会消失在背景里。
-- **单窗口双条**：两条进度条（5 小时窗口 / 每周窗口）位于同一个顶层窗口内，
-  因此天然作为一个整体，拖动时一起移动。
-- **信息延迟展示**：常驻界面只呈现进度条本身，用度百分比与重置倒计时
-  在鼠标悬停时以提示框（tooltip）呈现，保持桌面整洁。
+- **单窗口三条目**：DeepSeek 余额、5 小时窗口、每周窗口三条进度条
+  位于同一个顶层窗口内，因此天然作为一个整体，拖动时一起移动。
+- **ONAIR 灯**：左侧一个正方形指示灯，边长等于三条进度条的视觉总高度。
+  两次检测之间任意一条额度出现消耗时亮橙色，否则浅灰。
+- **信息延迟展示**：常驻界面只呈现进度条与灯，百分比与重置倒计时/余额
+  在鼠标悬停时以提示框呈现，保持桌面整洁。
 - **独立顶层窗口**：不设 Qt 父对象，避免被父窗口裁剪；
   与控制器之间通过信号通信。
 """
@@ -19,7 +21,7 @@ import sys
 from typing import Optional
 
 from PySide6.QtCore import QObject, QPoint, QRectF, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QCursor, QMouseEvent, QPainter,
+from PySide6.QtGui import (QColor, QCursor, QFont, QMouseEvent, QPainter,
                            QPainterPath, QPen)
 from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout,
                                QLabel, QToolTip, QVBoxLayout, QWidget)
@@ -27,20 +29,38 @@ from PySide6.QtWidgets import (QApplication, QFrame, QHBoxLayout,
 from ..api import UsageSnapshot, WindowUsage
 from ..config import effective_hit_pad, effective_size
 
-#: 两条进度条的固定顺序
-KINDS = ("interval", "weekly")
+#: 三条进度条的固定顺序（DeepSeek 余额在最上方）
+KINDS = ("deepseek", "interval", "weekly")
 
-#: 窗口标题（tooltip 与错误提示中区分两个条目用）
+#: 各条目对应的显隐配置键
+VISIBILITY_KEYS = {
+    "deepseek": "show_deepseek_bar",
+    "interval": "show_interval_bar",
+    "weekly": "show_weekly_bar",
+}
+
+#: 窗口标题（tooltip 与错误提示中区分条目用）
 WINDOW_TITLES = {
+    "deepseek": "DeepSeek 余额",
     "interval": "5 小时窗口",
     "weekly": "每周窗口",
 }
 
-#: 悬停提示用的短标签，格式形如 ``5H: 81%, 2.1h``
+#: 悬停提示用的短标签，格式形如 ``5H: 81%, 2.1h`` / ``DS: 55%, ¥110``
 SHORT_TITLES = {
+    "deepseek": "DS",
     "interval": "5H",
     "weekly": "1W",
 }
+
+#: MiniMax 的两个条目（DeepSeek 是独立数据源，不受其错误影响）
+MINIMAX_KINDS = ("interval", "weekly")
+
+#: ONAIR 灯配色
+ONAIR_ON_BG = "#FF8C00"       # 亮橙色（有消耗）
+ONAIR_OFF_BG = "#D6D6D8"      # 浅灰色（无消耗）
+ONAIR_BORDER = "#3C3C3C"      # 深灰色圆角边线
+ONAIR_TEXT = "#000000"        # 黑色 Arial 粗体
 
 #: 悬停宽限边距（像素）：指针离开窗口矩形这么多像素内，提示仍然保留。
 #:
@@ -53,11 +73,12 @@ HOVER_MARGIN = 48
 class BannerWindow(QWidget):
     """用量进度条窗口。
 
-    一个窗口内纵向排列两条进度条：
-      - 上：5 小时滚动窗口
+    一个窗口内左侧是 ONAIR 灯，右侧纵向排列三条进度条：
+      - 上：DeepSeek 余额
+      - 中：5 小时滚动窗口
       - 下：每周窗口
 
-    两者作为一个整体随鼠标拖动而移动。
+    灯与三条条作为一个整体随鼠标拖动而移动。
     """
 
     #: 拖动结束后发出，携带新位置
@@ -71,6 +92,8 @@ class BannerWindow(QWidget):
         self.usages: dict = {k: None for k in KINDS}   # kind -> WindowUsage
         self.errors: dict = {k: "" for k in KINDS}       # kind -> 错误文案
         self.error_kind: str = ""
+        #: ONAIR 灯：两次检测之间任意一条有消耗时为 True
+        self._onair = False
 
         self._dragging = False
         self._drag_offset = QPoint()
@@ -121,11 +144,18 @@ class BannerWindow(QWidget):
         """计算视觉尺寸与命中区域。
 
         窗口分两层：
-        - **视觉层**：真正画出来的进度条，位置紧凑。
+        - **视觉层**：真正画出来的 ONAIR 灯与进度条，位置紧凑。
         - **热区层**：透明的额外边距，把鼠标可命中范围扩展到
-          条形之外，避免细条难以悬停/点中。
+          内容之外，避免细条难以悬停/点中。
 
         热区完全透明，不影响外观观感。
+
+        视觉层横向布局：
+
+            [灯 S×S]  lamp_gap  [进度条 bar_w×bar_h] × n
+
+        灯的边长 S 取「三条进度条的视觉总高度」，因此灯与右侧
+        整组进度条等高，形成一个规整的正方形 + 横条组合。
         """
         c = self.cfg
         # 有效尺寸由 config 模块统一计算，设置界面展示的是同一个值，
@@ -137,8 +167,10 @@ class BannerWindow(QWidget):
         self._gap = max(2, int(round(self._bar_h * 0.9)))
         # 视觉边距：给描边留出空间，避免边缘被裁
         self._margin = max(2, int(round(self._bar_h * 0.5)))
+        # 灯与进度条之间的水平留白
+        self._lamp_gap = max(4, int(round(self._bar_h * 0.8)))
 
-        # 热区边距：每条条上下各扩展 hit_pad px，鼠标在条形附近即可命中。
+        # 热区边距：上下各扩展 hit_pad px，鼠标在条形附近即可命中。
         # 配置为 0 时按条高自动推算，保证细条也有足够的可点区域。
         self._hit_pad = effective_hit_pad(c, self._bar_h)
 
@@ -147,21 +179,29 @@ class BannerWindow(QWidget):
             self._visible_kinds = [KINDS[0]]
 
         n = len(self._visible_kinds)
-        # 视觉内容高度
+        # 视觉内容高度 = 三条条 + 间距 + 上下视觉边距
         visual_h = self._margin * 2 + n * self._bar_h + (n - 1) * self._gap
+        # 灯是正方形，边长 = 进度条的视觉总高度
+        self._lamp_size = visual_h
         # 窗口高度 = 视觉高度 + 上下热区
         h = visual_h + self._hit_pad * 2
-        w = self._bar_w + self._margin * 2 + self._hit_pad * 2
+        # 窗口宽度 = 热区 + 视觉边距 + 灯 + 灯间距 + 进度条 + 视觉边距 + 热区
+        w = (self._hit_pad * 2 + self._margin * 2 + self._lamp_size
+             + self._lamp_gap + self._bar_w)
         self._visual_h = visual_h
         self.setFixedSize(w, h)
         self.updateGeometry()
 
+        # 灯的位置（相对控件左上角）
+        self._lamp_rect = (self._hit_pad + self._margin, self._hit_pad,
+                           self._lamp_size, self._lamp_size)
+
         # 记录每条条的视觉位置（相对控件左上角），热区内缩后绘制
         self._bar_rects = {}
+        bars_x = self._hit_pad + self._margin + self._lamp_size + self._lamp_gap
         y = self._hit_pad + self._margin
         for kind in self._visible_kinds:
-            self._bar_rects[kind] = (self._hit_pad + self._margin, y,
-                                     self._bar_w, self._bar_h)
+            self._bar_rects[kind] = (bars_x, y, self._bar_w, self._bar_h)
             y += self._bar_h + self._gap
 
         # 尺寸变了就要重新钳制位置：变宽后右缘可能跑出屏幕，
@@ -175,9 +215,8 @@ class BannerWindow(QWidget):
                 self.moved.emit(cx, cy)
 
     def _is_enabled(self, kind: str) -> bool:
-        if kind == "interval":
-            return bool(self.cfg.show_interval_bar)
-        return bool(self.cfg.show_weekly_bar)
+        key = VISIBILITY_KEYS.get(kind)
+        return bool(getattr(self.cfg, key, True)) if key else True
 
     # ---------------- 颜色 ----------------
 
@@ -204,21 +243,43 @@ class BannerWindow(QWidget):
     # ---------------- 数据 ----------------
 
     def update_usage(self, snap: UsageSnapshot) -> None:
-        """用一次查询结果更新所有进度条。"""
+        """用 MiniMax 的查询结果更新 5 小时 / 每周两条。
+
+        DeepSeek 是独立数据源，其错误与用量不受本方法影响。
+        """
         if snap.error:
-            for k in KINDS:
+            for k in MINIMAX_KINDS:
                 self.errors[k] = snap.error
             self.error_kind = snap.error_kind
         else:
-            self.errors = {k: "" for k in KINDS}
+            self.errors.update({k: "" for k in MINIMAX_KINDS})
             self.error_kind = ""
             self.usages["interval"] = snap.interval
             self.usages["weekly"] = snap.weekly
         self._refresh_tooltip()
         self.update()
 
+    def update_deepseek(self, usage=None, error: str = "",
+                        kind: str = "network") -> None:
+        """单独更新 DeepSeek 余额条。"""
+        self.errors["deepseek"] = error or ""
+        if error:
+            self.usages["deepseek"] = None
+            self.error_kind = kind
+        else:
+            self.usages["deepseek"] = usage
+        self._refresh_tooltip()
+        self.update()
+
+    def set_onair(self, active: bool) -> None:
+        """设置 ONAIR 灯状态（两次检测之间是否有消耗）。"""
+        if self._onair != bool(active):
+            self._onair = bool(active)
+            self.update()
+
     def update_error(self, message: str, kind: str = "network") -> None:
-        for k in KINDS:
+        """MiniMax 查询失败：只标红其名下两条。"""
+        for k in MINIMAX_KINDS:
             self.errors[k] = message
         self.error_kind = kind
         self._refresh_tooltip()
@@ -259,8 +320,10 @@ class BannerWindow(QWidget):
     def _line_text(self, kind: str) -> str:
         """构造单个条目的提示行。
 
-        格式形如 ``5H: 81%, 2.1h`` —— 百分比为**剩余**额度，
-        与进度条填充长度严格对应（条越满，剩余越多）。
+        格式形如 ``5H: 81%, 2.1h`` 或 ``DS: 55%, ¥110`` ——
+        百分比为**剩余**额度，与进度条填充长度严格对应（条越满，剩余越多）。
+        有窗口重置时间的条目显示倒计时；DeepSeek 余额没有窗口概念，
+        改用 ``WindowUsage.detail`` 给出的金额文本。
         """
         tag = SHORT_TITLES[kind]
         err = self.errors.get(kind)
@@ -278,12 +341,13 @@ class BannerWindow(QWidget):
         rem = u.remaining_percent
         if rem is None:
             rem = 100.0 - (u.used_percent or 0.0)
-        return f"{tag}: {rem:.0f}%, {self._format_remaining(u)}"
+        tail = u.detail or self._format_remaining(u)
+        return f"{tag}: {rem:.0f}%, {tail}"
 
     def _refresh_tooltip(self) -> None:
         """更新悬停提示。
 
-        只保留两条核心信息，各占一行；不再有"拖动可整体移动"等操作说明，
+        每个可见条目占一行；不再有"拖动可整体移动"等操作说明，
         保持面板克制。
         """
         lines = [self._line_text(k) for k in self._visible_kinds]
@@ -335,7 +399,7 @@ class BannerWindow(QWidget):
         layout.setSpacing(3)
 
         self._tip_labels = []
-        for _ in range(2):
+        for _ in range(len(KINDS)):
             lbl = QLabel()
             lbl.setStyleSheet(
                 "color: #FFFFFF;"
@@ -490,9 +554,40 @@ class BannerWindow(QWidget):
         p.setRenderHint(QPainter.RenderHint.Antialiasing, True)
 
         # 只绘制视觉层，热区保持完全透明
+        self._draw_onair(p)
         for kind in self._visible_kinds:
             x, y, w, h = self._bar_rects[kind]
             self._draw_bar(p, x, y, w, h, kind)
+
+    def _draw_onair(self, p: QPainter) -> None:
+        """绘制左侧正方形 ONAIR 灯。
+
+        规格：
+        - 边长 = 三条进度条的视觉总高度（正方形）
+        - 圆角矩形 + 深灰色边线
+        - 背景：有消耗时亮橙，否则浅灰
+        - "ON" / "AIR" 两行居中，Arial 黑色粗体
+        """
+        x, y, s, _ = self._lamp_rect
+        radius = max(3.0, s * 0.16)
+        rect = QRectF(x, y, s, s)
+
+        path = QPainterPath()
+        path.addRoundedRect(rect, radius, radius)
+        p.fillPath(path, QColor(ONAIR_ON_BG if self._onair else ONAIR_OFF_BG))
+        p.setPen(QPen(QColor(ONAIR_BORDER), max(1.2, s * 0.045)))
+        p.drawPath(path)
+
+        font = QFont("Arial")
+        font.setBold(True)
+        font.setPixelSize(max(7, int(round(s * 0.27))))
+        p.setFont(font)
+        p.setPen(QColor(ONAIR_TEXT))
+        line_h = max(8, int(round(s * 0.34)))
+        top = y + (s - line_h * 2) / 2.0
+        for i, text in enumerate(("ON", "AIR")):
+            p.drawText(QRectF(x, top + i * line_h, s, line_h),
+                       Qt.AlignmentFlag.AlignCenter, text)
 
     def _draw_bar(self, p: QPainter, x: int, y: int, bw: int, bh: int,
                   kind: str) -> None:
@@ -719,12 +814,11 @@ class BannerController(QObject):
     @property
     def banners(self) -> dict:
         """保留按 kind 访问的视图，实际只有一个窗口。"""
-        return {"interval": self.window, "weekly": self.window}
+        return {k: self.window for k in KINDS}
 
     def is_enabled(self, kind: str) -> bool:
-        if kind == "interval":
-            return bool(self.cfg.show_interval_bar)
-        return bool(self.cfg.show_weekly_bar)
+        key = VISIBILITY_KEYS.get(kind)
+        return bool(getattr(self.cfg, key, True)) if key else True
 
     def apply_config(self) -> None:
         """配置变更后重新应用外观与可见性。"""
@@ -736,6 +830,13 @@ class BannerController(QObject):
 
     def update_usage(self, snap: UsageSnapshot) -> None:
         self.window.update_usage(snap)
+
+    def update_deepseek(self, usage=None, error: str = "",
+                        kind: str = "network") -> None:
+        self.window.update_deepseek(usage, error, kind)
+
+    def set_onair(self, active: bool) -> None:
+        self.window.set_onair(active)
 
     def update_error(self, message: str, kind: str = "network") -> None:
         self.window.update_error(message, kind)

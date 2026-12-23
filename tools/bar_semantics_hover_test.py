@@ -5,8 +5,8 @@
    - 剩余 100% -> 整条填满（绿色）
    - 剩余 0%   -> 完全为空
    - 填充块右对齐
-2. 悬停判定更宽松 + 提示面板简化为两行
-   - 提示形如 ``5H: 81%, 2.1h``
+2. 悬停判定更宽松 + 提示面板三行
+   - 提示形如 ``5H: 81%, 2.1h`` / ``DS: 55%, ¥110``
    - 指针移出窗口一定距离后提示仍保留（悬停宽限）
 """
 
@@ -80,14 +80,14 @@ def main() -> int:
     cfg = AppConfig(scale=1.0, bar_width=100, bar_height=8, hit_pad=0,
                     show_interval_bar=True, show_weekly_bar=True)
     win = BannerWindow(cfg)
-    x0 = win._hit_pad + win._margin
+    x0 = win._bar_rects["interval"][0]
     right_edge = x0 + win._bar_w - 1
 
     # --- 满格 ---
     win.update_usage(UsageSnapshot(interval=make_usage(100.0), weekly=None))
     win.repaint()
     img = render(win)
-    y = win._hit_pad + win._margin + win._bar_h // 2
+    y = win._bar_rects["interval"][1] + win._bar_h // 2
     fl, fr = color_span(img, y)
     print(f"  剩余 100% -> 彩色区间 [{fl}, {fr}] (条形 [{x0}, {right_edge}])")
     check(fl == x0, "剩余 100% 时整条填满（左端对齐）", str(fl))
@@ -128,7 +128,7 @@ def main() -> int:
     check(c.red() > c.blue(), "额度告急时转为红色", f"#{c.red():02X}{c.green():02X}{c.blue():02X}")
 
     # ================= 2. 提示格式 =================
-    print("\n=== 提示格式：两行短文本 ===")
+    print("\n=== 提示格式：三行短文本 ===")
     now = int(time.time() * 1000)
     snap = UsageSnapshot(
         interval=WindowUsage("5h", "5 小时窗口", 19.0, 81.0, False,
@@ -137,12 +137,15 @@ def main() -> int:
                            now + int(3.2 * 24 * 3600_000)),
     )
     win.update_usage(snap)
+    from mmwatch.deepseek_api import BalanceInfo, balance_to_usage
+    win.update_deepseek(balance_to_usage(BalanceInfo(balance=110.0)))
     tip = win.toolTip()
     lines = [ln for ln in tip.splitlines() if ln.strip()]
     print(f"  提示内容: {lines}")
-    check(len(lines) == 2, "提示恰为两行", str(len(lines)))
-    check(lines[0] == "5H: 81%, 2.1h", "第一行格式正确", lines[0])
-    check(lines[1] == "1W: 71%, 3.2d", "第二行格式正确", lines[1])
+    check(len(lines) == 3, "提示恰为三行", str(len(lines)))
+    check(lines[0] == "DS: 55%, ¥110", "第一行（DeepSeek）格式正确", lines[0])
+    check(lines[1] == "5H: 81%, 2.1h", "第二行格式正确", lines[1])
+    check(lines[2] == "1W: 71%, 3.2d", "第三行格式正确", lines[2])
     check("已用" not in tip and "剩余" not in tip,
           "提示不再包含冗余的已用/剩余文字")
 
@@ -155,7 +158,7 @@ def main() -> int:
     ))
     lines = [ln for ln in win.toolTip().splitlines() if ln.strip()]
     print(f"  分钟级: {lines}")
-    check(lines[0].endswith("m"), "不足 1 小时用分钟单位", lines[0])
+    check(lines[1].endswith("m"), "不足 1 小时用分钟单位", lines[1])
 
     # ================= 3. 悬停宽松度 =================
     print("\n=== 悬停判定更宽松 ===")
@@ -184,11 +187,11 @@ def main() -> int:
     win2._show_tip_panel()
     check(win2._tip_panel is not None, "自定义提示面板已创建")
     check(win2._tip_panel.isVisible(), "提示面板可见")
-    check(len(win2._tip_labels) == 2, "面板含两个标签", str(len(win2._tip_labels)))
+    check(len(win2._tip_labels) == 3, "面板含三个标签", str(len(win2._tip_labels)))
     lbl_texts = [l.text() for l in win2._tip_labels if not l.isHidden()]
     print(f"  面板文本: {lbl_texts}")
-    check(len(lbl_texts) == 2, "面板显示两行内容")
-    check(all(t.startswith(("5H:", "1W:")) for t in lbl_texts),
+    check(len(lbl_texts) == 3, "面板显示三行内容")
+    check(all(t.startswith(("DS:", "5H:", "1W:")) for t in lbl_texts),
           "面板内容为短格式", str(lbl_texts))
     # 面板不抢鼠标
     check(win2._tip_panel.testAttribute(

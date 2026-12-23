@@ -85,6 +85,9 @@ class WindowUsage:
     reset_at: Optional[int] = None  # 窗口结束时间（毫秒时间戳）
     window_start: Optional[int] = None
     window_end: Optional[int] = None
+    #: 提示面板的附加列文本。有重置倒计时的窗口由 UI 自行格式化；
+    #: 没有窗口概念的额度（如 DeepSeek 余额）用它直接给出金额。
+    detail: Optional[str] = None
 
     @property
     def has_usage(self) -> bool:

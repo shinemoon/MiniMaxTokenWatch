@@ -2,8 +2,9 @@
 
 架构：
 - QApplication 主线程负责 UI 与定时器。
-- 网络请求在 QThread 工作线程中执行，避免阻塞界面。
-- 结果通过信号回传主线程更新 banner。
+- MiniMax 用量与 DeepSeek 余额**并行**在线程池中查询，互不阻塞。
+- 结果按「检测轮次」聚合：一轮内两路都返回后，统一更新界面并
+  与上一轮比较，判定 ONAIR 灯是否点亮。
 """
 
 from __future__ import annotations
@@ -18,8 +19,13 @@ from PySide6.QtWidgets import QApplication, QMenu, QMessageBox, QSystemTrayIcon
 from .api import ApiError, MiniMaxUsageClient, UsageSnapshot
 from .autostart import is_autostart_enabled, set_autostart
 from .config import ConfigStore
-from .ui.banner import BannerController
+from .deepseek_api import DeepSeekBalanceClient, DeepSeekSnapshot
+from .ui.banner import BannerController, KINDS
 from .ui.settings_dialog import SettingsDialog
+
+#: 判定「有消耗」的最小剩余百分比降幅。
+#: 两个来源的百分比都量化到 0.1%，因此 0.01 足以滤掉浮点噪声。
+CONSUMPTION_EPS = 0.01
 
 
 # ---------------- 后台查询线程 ----------------
@@ -35,9 +41,8 @@ class _FetchSignals(QObject):
 
 
 class _FetchTask(QRunnable):
-    """在后台线程池中执行一次用量查询。
+    """在后台线程池中执行一次 MiniMax 用量查询。
 
-    通过 QThreadPool 调度，保证网络请求不阻塞 UI 线程。
     历史状态 ``_history`` 由调用方持有并在各任务间共享，
     以便跨次采样推断计数字段语义。
     """
@@ -51,6 +56,10 @@ class _FetchTask(QRunnable):
         self._history = history
 
         self.signals = _FetchSignals()
+        # 自保：线程池调度期间 Controller 可能已丢弃对本 task 的引用，
+        # 若 signals 随之被 GC，工作线程里 emit 会报
+        # "Signal source has been deleted"。持有到 run 结束再释放。
+        self._signals_ref = self.signals
         self.setAutoDelete(True)
 
     @Slot()
@@ -67,6 +76,35 @@ class _FetchTask(QRunnable):
             self.signals.failed.emit(f"未知错误：{e}", "network")
         finally:
             client.close()
+            self._signals_ref = None
+
+
+class _DeepSeekFetchTask(QRunnable):
+    """在后台线程池中执行一次 DeepSeek 余额查询。"""
+
+    def __init__(self, cfg) -> None:
+        super().__init__()
+        self._api_key = cfg.deepseek_api_key
+        self._timeout = cfg.timeout
+        self._full_balance = cfg.deepseek_full_balance
+        self.signals = _FetchSignals()   # finished 携带 DeepSeekSnapshot
+        self._signals_ref = self.signals
+        self.setAutoDelete(True)
+
+    @Slot()
+    def run(self) -> None:
+        client = DeepSeekBalanceClient(self._api_key, self._timeout,
+                                       self._full_balance)
+        try:
+            snap = client.fetch()
+            self.signals.finished.emit(snap)
+        except ApiError as e:
+            self.signals.failed.emit(e.message, e.kind)
+        except Exception as e:  # noqa: BLE001
+            self.signals.failed.emit(f"未知错误：{e}", "network")
+        finally:
+            client.close()
+            self._signals_ref = None
 
 
 # ---------------- 应用主体 ----------------
@@ -92,11 +130,16 @@ class Controller(QObject):
 
         # ---- 后台查询 ----
         self._pool = QThreadPool(self)
-        self._pool.setMaxThreadCount(2)
+        self._pool.setMaxThreadCount(4)
         # 计数字段语义推断所需的跨次采样历史（各线程共享同一字典）
         self._history: dict = {}
         self._inflight = False
-        self._req_id = 0
+        self._round_id = 0
+        self._tasks: list = []
+        #: 当前检测轮次的数据与完成标记
+        self._round: dict = {}
+        #: 上一轮各条目的剩余百分比，用于判定「两次检测之间是否发生消耗」
+        self._prev_remaining: dict = {}
 
         # ---- 定时器 ----
         self._timer = QTimer(self)
@@ -106,7 +149,7 @@ class Controller(QObject):
 
         # ---- 托盘 ----
         self.tray = QSystemTrayIcon(self._make_icon(), self)
-        self.tray.setToolTip("MiniMax Token 用量监控")
+        self.tray.setToolTip("额度用量监控")
         self._build_tray_menu()
         self.tray.activated.connect(self._on_tray_activated)
         self.tray.show()
@@ -144,6 +187,12 @@ class Controller(QObject):
         menu.addAction(act_settings)
 
         menu.addSeparator()
+
+        self.act_visible_deepseek = QAction("显示 DeepSeek 余额", menu, checkable=True)
+        self.act_visible_deepseek.setChecked(self.cfg.show_deepseek_bar)
+        self.act_visible_deepseek.triggered.connect(
+            lambda on: self._toggle_visible("deepseek", on))
+        menu.addAction(self.act_visible_deepseek)
 
         self.act_visible_interval = QAction("显示 5 小时窗口", menu, checkable=True)
         self.act_visible_interval.setChecked(self.cfg.show_interval_bar)
@@ -186,7 +235,7 @@ class Controller(QObject):
     def _toggle_visible(self, kind: str, on: bool) -> None:
         """显示/隐藏某一条进度条。
 
-        两条条在同一个窗口里，隐藏其中一条只会改变窗口高度，
+        三条条在同一个窗口里，隐藏其中一条只会改变窗口高度，
         不会影响整体位置。
         """
         key = f"show_{kind}_bar"
@@ -194,10 +243,13 @@ class Controller(QObject):
         self.cfg = self.store.cfg
         self.banners.cfg = self.cfg
         self.banners.apply_config()
-        if kind == "interval":
-            self.act_visible_interval.setChecked(on)
-        else:
-            self.act_visible_weekly.setChecked(on)
+        act = {
+            "deepseek": self.act_visible_deepseek,
+            "interval": self.act_visible_interval,
+            "weekly": self.act_visible_weekly,
+        }.get(kind)
+        if act is not None:
+            act.setChecked(on)
 
     def _toggle_topmost(self, on: bool) -> None:
         self.store.update({"always_on_top": on})
@@ -303,9 +355,12 @@ class Controller(QObject):
         self._timer.setInterval(max(15, int(self.cfg.refresh_interval)) * 1000)
         # 配置变更（尤其 API Key）后立即重查：
         # 作废仍在飞行的旧请求，避免其响应覆盖新配置下的结果
-        self._req_id += 1
+        self._round_id += 1
         self._inflight = False
+        # 数据源或满格基准变了，历史百分比不再可比，重置判定基准
+        self._prev_remaining = {}
 
+        self.act_visible_deepseek.setChecked(self.cfg.show_deepseek_bar)
         self.act_visible_interval.setChecked(self.cfg.show_interval_bar)
         self.act_visible_weekly.setChecked(self.cfg.show_weekly_bar)
         self.act_topmost.setChecked(self.cfg.always_on_top)
@@ -316,43 +371,132 @@ class Controller(QObject):
     # ---------------- 刷新 ----------------
 
     def refresh(self) -> None:
-        """触发一次用量查询（在后台线程执行）。"""
-        if not self.cfg.api_key:
-            self.banners.update_error("未配置 API Key", "auth")
-            return
-        # 防重入：上一次请求未返回时不再发起新请求，避免任务堆积
+        """触发一次「检测轮次」：并行查询 MiniMax 与 DeepSeek。
+
+        两路结果都返回后才统一更新界面，并据此与上一轮比较出
+        ONAIR 灯状态，避免先后顺序造成重复/误判。
+        """
         if self._inflight:
             return
         self._inflight = True
-        self._req_id += 1
-        req_id = self._req_id
+        self._round_id += 1
+        rid = self._round_id
+        self._round = {
+            "minimax": None, "deepseek": None,
+            "mm_done": False, "ds_done": False,
+        }
+        self._tasks = []
 
-        task = _FetchTask(self.cfg, self._history)
-        task.signals.finished.connect(lambda s, rid=req_id: self._on_fetch_ok(s, rid))
-        task.signals.failed.connect(lambda m, k, rid=req_id: self._on_fetch_fail(m, k, rid))
-        # 保持 task 引用，避免被垃圾回收导致信号断开
-        self._task = task
+        # ---- MiniMax ----
+        if not self.cfg.api_key:
+            self._on_mm_result(None, rid, "未配置 API Key", "auth")
+        else:
+            mm = _FetchTask(self.cfg, self._history)
+            mm.signals.finished.connect(
+                lambda s, r=rid: self._on_mm_result(s, r))
+            mm.signals.failed.connect(
+                lambda m, k, r=rid: self._on_mm_result(None, r, m, k))
+            self._tasks.append(mm)
+
+        # ---- DeepSeek ----
+        if not self.cfg.deepseek_api_key:
+            self._on_ds_result(None, rid, "未配置 DeepSeek Key", "auth")
+        else:
+            ds = _DeepSeekFetchTask(self.cfg)
+            ds.signals.finished.connect(
+                lambda s, r=rid: self._on_ds_result(s, r))
+            ds.signals.failed.connect(
+                lambda m, k, r=rid: self._on_ds_result(None, r, m, k))
+            self._tasks.append(ds)
+
         try:
-            self._pool.start(task)
+            for t in self._tasks:
+                self._pool.start(t)
         except Exception as e:  # noqa: BLE001
             self._inflight = False
             self.banners.update_error(f"刷新失败：{e}", "network")
+            self.banners.update_deepseek(None, f"刷新失败：{e}", "network")
 
-    def _on_fetch_ok(self, snap: UsageSnapshot, req_id: int = -1) -> None:
-        # 丢弃过期响应：配置变更后先前的请求即使后到也不应覆盖新结果
-        if req_id != -1 and req_id != self._req_id:
+    def _on_mm_result(self, snap, rid: int, error: str = "",
+                      kind: str = "") -> None:
+        if rid != self._round_id:
+            return
+        self._round["minimax"] = snap if error == "" else (error, kind)
+        self._round["mm_done"] = True
+        self._try_finish_round(rid)
+
+    def _on_ds_result(self, snap, rid: int, error: str = "",
+                      kind: str = "") -> None:
+        if rid != self._round_id:
+            return
+        self._round["deepseek"] = snap if error == "" else (error, kind)
+        self._round["ds_done"] = True
+        self._try_finish_round(rid)
+
+    def _try_finish_round(self, rid: int) -> None:
+        """两路都返回后统一提交本轮结果，并判定 ONAIR 灯。"""
+        if rid != self._round_id:
+            return
+        r = self._round
+        if not (r.get("mm_done") and r.get("ds_done")):
             return
         self._inflight = False
-        self._last_snap = snap
-        self.banners.update_usage(snap)
-        self._check_reset_notify(snap)
-        self._update_tooltip(snap)
 
-    def _on_fetch_fail(self, msg: str, kind: str, req_id: int = -1) -> None:
-        if req_id != -1 and req_id != self._req_id:
-            return
-        self._inflight = False
-        self.banners.update_error(msg, kind)
+        # ---- 更新 MiniMax 两条 ----
+        mm = r["minimax"]
+        if isinstance(mm, tuple):
+            msg, kind = mm
+            self.banners.update_error(msg, kind)
+        elif mm is not None:
+            self._last_snap = mm
+            self.banners.update_usage(mm)
+            self._check_reset_notify(mm)
+
+        # ---- 更新 DeepSeek 一条 ----
+        ds = r["deepseek"]
+        if isinstance(ds, tuple):
+            msg, kind = ds
+            self.banners.update_deepseek(None, msg, kind)
+        elif ds is not None:
+            self.banners.update_deepseek(ds.usage)
+
+        # ---- 组装本轮各条的剩余百分比 ----
+        current: dict = {}
+        if isinstance(mm, UsageSnapshot) and not mm.error:
+            for kind in ("interval", "weekly"):
+                u = getattr(mm, kind)
+                if u is not None and u.has_usage:
+                    current[kind] = u.remaining_percent if u.remaining_percent \
+                        is not None else 100.0 - (u.used_percent or 0.0)
+        if isinstance(ds, DeepSeekSnapshot) and ds.usage is not None:
+            u = ds.usage
+            if u.has_usage:
+                current["deepseek"] = u.remaining_percent if u.remaining_percent \
+                    is not None else 100.0 - (u.used_percent or 0.0)
+
+        # ---- 两次检测之间是否发生消耗 ----
+        active = self._has_consumption(self._prev_remaining, current)
+        self.banners.set_onair(active)
+        self._prev_remaining = current
+        self._update_tray_tooltip(current)
+
+    @staticmethod
+    def _has_consumption(prev: dict, current: dict) -> bool:
+        """任意一条剩余额度相对上一轮下降即为「有消耗」。
+
+        - 首次检测（prev 为空）无比较基准，返回 False。
+        - 某条本轮缺数据（查询失败/未配置）时不参与判定。
+        - 额度重置导致的上升不算消耗。
+        """
+        if not prev:
+            return False
+        for kind, now in current.items():
+            before = prev.get(kind)
+            if before is None:
+                continue
+            if before - now > CONSUMPTION_EPS:
+                return True
+        return False
 
     def _check_reset_notify(self, snap: UsageSnapshot) -> None:
         """检测窗口重置并发送系统通知。"""
@@ -363,26 +507,19 @@ class Controller(QObject):
                 continue
             prev = self._last_reset_at.get(kind)
             if prev is not None and w.reset_at > prev:
-                title = "MiniMax Token 用量"
+                title = "额度用量监控"
                 msg = f"{w.title}已重置，剩余 {w.remaining_percent:.0f}%" if w.has_usage \
                     else f"{w.title}已重置"
                 self.tray.showMessage(title, msg, QSystemTrayIcon.MessageIcon.Information, 5000)
             self._last_reset_at[kind] = w.reset_at
 
-    def _update_tooltip(self, snap: UsageSnapshot) -> None:
-        """更新托盘提示。
-
-        与 banner 的悬停提示保持同一套语义与格式（剩余额度 + 倒计时）。
-        """
+    def _update_tray_tooltip(self, current: dict) -> None:
+        """更新托盘提示，与悬停提示保持同一套「剩余额度」语义。"""
         parts = []
-        for tag, u in (("5H", snap.interval), ("1W", snap.weekly)):
-            if u is None or not u.has_usage:
-                continue
-            rem = u.remaining_percent
-            if rem is None:
-                rem = 100.0 - (u.used_percent or 0.0)
-            parts.append(f"{tag}: {rem:.0f}%")
-        text = "MiniMax Token 用量"
+        for tag, kind in (("DS", "deepseek"), ("5H", "interval"), ("1W", "weekly")):
+            if kind in current:
+                parts.append(f"{tag}: {current[kind]:.0f}%")
+        text = "额度用量监控"
         if parts:
             text += " — " + " / ".join(parts)
         self.tray.setToolTip(text)

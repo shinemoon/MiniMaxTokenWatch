@@ -13,6 +13,7 @@ TOOLS = os.path.dirname(os.path.abspath(__file__))
 
 SUITES = [
     ("API 解析层", "test_api_parse.py", False),
+    ("DeepSeek 余额解析", "deepseek_parse_test.py", False),
     ("配置迁移", "config_migrate_test.py", False),
     ("进度条渲染冒烟", "smoke_test.py", True),
     ("命中区域", "hitarea_test.py", True),
@@ -23,6 +24,7 @@ SUITES = [
     ("显示配置死区", "display_deadzone_test.py", True),
     ("极小 banner 渲染", "tiny_banner_render_test.py", True),
     ("进度条语义与悬停", "bar_semantics_hover_test.py", True),
+    ("ONAIR 灯与消耗判定", "onair_lamp_test.py", True),
     ("集成测试", "integration_test.py", True),
     ("入口测试", "entry_test.py", True),
     ("真实平台悬停面板", "live_tip_test.py", False),

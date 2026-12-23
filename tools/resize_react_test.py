@@ -34,31 +34,46 @@ from mmwatch.controller import Controller  # noqa: E402
 
 
 def fill_width(w) -> int:
-    """量出绘制出来的填充块长度（像素级）。"""
+    """量出绘制出来的填充块长度（像素级）。
+
+    只在进度条的列区间内扫描 —— 左侧 ONAIR 灯是独立控件，
+    从 x=0 起扫会把它当成填充块的起点。
+    """
     img = QImage(w.width(), w.height(), QImage.Format.Format_ARGB32)
     img.fill(QColor("#F0F0F0"))
     p = QPainter(img)
     w.render(p, QPoint(0, 0))
     p.end()
-    y = w._bar_rects["interval"][1] + w._bar_h // 2
+    bx, by, bw, bh = w._bar_rects["interval"]
+    y = by + bh // 2
     run = None
-    for x in range(w.width()):
+    last = bx
+    for x in range(bx, bx + bw):
         c = img.pixelColor(x, y)
-        filled = c.name() != "#f0f0f0" and abs(c.red() - 48) > 40
+        r, g, b = c.red(), c.green(), c.blue()
+        # 只认彩色填充块，灰色轨道与描边不算
+        filled = (g - b > 25) or (r - b > 25)
         if filled and run is None:
             run = x
+        if filled:
+            last = x
         if not filled and run is not None:
             break
-    return (x - run) if run is not None else 0
+    return (last - run + 1) if run is not None else 0
 
 
 def main():
     app = QApplication(sys.argv)
     tmp = tempfile.mkdtemp(prefix="mmwatch_resize_")
     store = ConfigStore(os.path.join(tmp, "config.json"))
-    store.update({"api_key": "sk-dummy", "refresh_interval": 15})
+    # 刻意不配置任何 API Key：本测试只验证尺寸与位置，
+    # 不应发起真实网络请求（后台线程的网络异常会干扰断言输出）
+    store.update({"refresh_interval": 15})
 
     ctrl = Controller(app, store)
+    # 禁用后台刷新：Apply 会触发一次重查，但本测试只关心尺寸与几何，
+    # 让查询把用量数据清掉反而会污染像素级测量
+    ctrl.refresh = lambda: None
     w = ctrl.banners.window
     snap = UsageSnapshot(
         interval=WindowUsage("5h", "5 小时窗口", 50.0, 50.0, False, None),
@@ -120,8 +135,13 @@ def main():
     dlg.sp_hit_pad.setValue(40)
     dlg._on_apply()
     app.processEvents()
-    assert w.x() + w.width() <= screen.right() + 2, "极端场景右缘越界"
     assert w.y() + w.height() <= screen.bottom() + 2, "极端场景下缘越界"
+    # 窗口可能比屏幕还宽（灯的边长随条高增大），此时语义退化为
+    # 「左上角在屏内」，不要求右缘也完整可见
+    if w.width() >= screen.width():
+        assert w.x() >= screen.left() - 2, "超宽窗口左上角应留在屏内"
+    else:
+        assert w.x() + w.width() <= screen.right() + 2, "极端场景右缘越界"
     print(f"  [OK] 极端场景（600px 宽 + 30px 高 + 40px 热区）仍在屏内")
 
     # --- 6) 改高度同样应立即生效 ---

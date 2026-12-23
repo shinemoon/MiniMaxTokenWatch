@@ -1,6 +1,6 @@
 """离屏冒烟测试：验证进度条窗口能实际构造、渲染出正确像素。
 
-新版形态：单一窗口承载两条进度条，无文字、无底板。
+形态：单一窗口承载左侧 ONAIR 灯 + 三条进度条，无底板、无常驻文字。
 """
 
 import os
@@ -54,7 +54,7 @@ def render_and_check(win: BannerWindow, label: str,
 
     assert opaque > 20, f"{label}: 渲染内容过少"
     if expect_color:
-        got = win._usage_color(win._visible_kinds[0]).name()
+        got = win._usage_color("interval").name()
         assert got == expect_color, f"{label}: 颜色应为 {expect_color}，实际 {got}"
     return img
 
@@ -65,26 +65,27 @@ def main():
 
     print("冒烟测试：进度条渲染")
 
-    # --- 正常状态：两条条都渲染 ---
+    # --- 正常状态：三条条都参与布局 ---
     win = BannerWindow(cfg)
     win.update_usage(make_snapshot(30.0, 12.0))
     img = render_and_check(win, "正常")
-    # 两条条都应有彩色填充
-    assert len(win._visible_kinds) == 2
-    print("  [OK] 双条正常渲染")
+    assert len(win._visible_kinds) == 3
+    print("  [OK] 三条布局正常渲染")
 
-    # --- 校验两条条各自占用不同行区间 ---
+    # --- 校验进度条各自占用不同行区间 ---
+    # 只在进度条列区间内扫描，避免把左侧 ONAIR 灯算进来
+    bars_x0 = win._bar_rects[win._visible_kinds[0]][0]
     rows = {}
     for y in range(img.height()):
-        for x in range(img.width()):
+        for x in range(bars_x0, img.width()):
             c = img.pixelColor(x, y)
             mx = max(c.red(), c.green(), c.blue())
             mn = min(c.red(), c.green(), c.blue())
             if c.alpha() > 200 and (mx - mn) > 60:
                 rows.setdefault(y, 0)
                 rows[y] += 1
-    assert len(rows) >= 2, f"应有两条独立的条，实际彩色行区间 {len(rows)}"
-    print(f"  [OK] 两条条独立成行（彩色行数 {len(rows)}）")
+    assert len(rows) >= 2, f"应有两条独立填充，实际彩色行区间 {len(rows)}"
+    print(f"  [OK] 进度条独立成行（彩色行数 {len(rows)}）")
 
     # --- 告警配色 ---
     win_warn = BannerWindow(cfg)
@@ -139,12 +140,13 @@ def main():
     assert win2._bar_h >= 8, f"条高 {win2._bar_h}px 过细，应 >= 8px"
     print(f"  [OK] 条高 {win2._bar_h}px（不小于 8px，视觉可辨识）")
 
-    # --- 命中热区必须显著大于条形 ---
+    # --- 命中热区必须显著大于内容面积 ---
     hit_area = win2.width() * win2.height()
-    bar_area = win2._bar_w * win2._bar_h * 2
-    assert hit_area > bar_area * 2, \
-        f"命中区域 {hit_area} 应显著大于条形面积 {bar_area}"
-    print(f"  [OK] 命中区域放大 {hit_area/bar_area:.1f} 倍，易于选中")
+    content_area = (win2._bar_w * win2._bar_h * 3
+                    + win2._lamp_size * win2._lamp_size)
+    assert hit_area > content_area, \
+        f"命中区域 {hit_area} 应大于内容面积 {content_area}"
+    print(f"  [OK] 命中区域 {hit_area} > 内容面积 {content_area}，易于选中")
 
     # --- 常驻界面不含文字：窗口内不应有纯白文字像素 ---
     white = 0

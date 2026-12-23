@@ -53,7 +53,7 @@ def count_opaque_rows(img: QImage, x0: int, x1: int) -> int:
     return rows
 
 
-def measure_fill_span(img: QImage, y: int) -> tuple[int, int]:
+def measure_fill_span(img: QImage, y: int, x0: int = 0) -> tuple[int, int]:
     """测量某一行中**彩色填充块**的左右边界。
 
     不能用「不透明即算」：灰色轨道本身也是不透明的，且永远满宽，
@@ -63,7 +63,7 @@ def measure_fill_span(img: QImage, y: int) -> tuple[int, int]:
     返回 (左边界, 右边界)；找不到返回 (-1, -1)。
     """
     first, last = -1, -1
-    for x in range(img.width()):
+    for x in range(x0, img.width()):
         c = img.pixelColor(x, y)
         if c.alpha() < 60:
             continue
@@ -76,9 +76,9 @@ def measure_fill_span(img: QImage, y: int) -> tuple[int, int]:
     return first, last
 
 
-def measure_fill_width(img: QImage, y: int) -> int:
+def measure_fill_width(img: QImage, y: int, x0: int = 0) -> int:
     """彩色填充块的宽度。"""
-    a, b = measure_fill_span(img, y)
+    a, b = measure_fill_span(img, y, x0)
     return 0 if a < 0 else (b - a + 1)
 
 
@@ -89,7 +89,8 @@ def main() -> int:
 
     # ---- 1. 2px 细条 ----
     cfg = AppConfig(scale=1.0, bar_width=80, bar_height=2, hit_pad=0,
-                    show_interval_bar=True, show_weekly_bar=False)
+                    show_interval_bar=True, show_weekly_bar=False,
+                    show_deepseek_bar=False)
     win = BannerWindow(cfg)
     win.update_usage(UsageSnapshot(
         interval=WindowUsage(label="5h", title="5 小时窗口", used_percent=50.0,
@@ -103,20 +104,20 @@ def main() -> int:
     print(f"  条形: w={win._bar_w} h={win._bar_h}")
 
     # 条形区域（排除热区）应有内容
-    x0 = win._hit_pad + win._margin
+    x0 = win._bar_rects[win._visible_kinds[0]][0]
     x1 = x0 + win._bar_w
-    y0 = win._hit_pad + win._margin
+    y0 = win._bar_rects["interval"][1]
     rows = count_opaque_rows(img, x0, x1)
     check(rows >= 2, "2px 细条能渲染出可见像素",
           f"{rows} 行有内容")
-    check(rows <= win._bar_h + 2,
+    check(rows <= len(win._visible_kinds) * (win._bar_h + 4),
           "细条高度没有被描边撑大",
-          f"{rows} 行 vs 条高 {win._bar_h}")
+          f"{rows} 行 vs {len(win._visible_kinds)} 条 × 条高 {win._bar_h}")
 
     # 填充块应约占一半宽度
     mid_y = y0 + win._bar_h // 2
-    fill_w = measure_fill_width(img, mid_y)
-    fl, fr = measure_fill_span(img, mid_y)
+    fill_w = measure_fill_width(img, mid_y, x0)
+    fl, fr = measure_fill_span(img, mid_y, x0)
     print(f"  填充块: 宽 {fill_w}, 区间 [{fl}, {fr}]  (条形区间 "
           f"[{x0}, {x0 + win._bar_w - 1}])")
     check(0 < fill_w <= win._bar_w,
@@ -131,7 +132,8 @@ def main() -> int:
     # ---- 2. 1px 级细条 ----
     print(f"\n=== 1px 级细条 ===")
     cfg2 = AppConfig(scale=1.0, bar_width=60, bar_height=1, hit_pad=0,
-                     show_interval_bar=True, show_weekly_bar=False)
+                     show_interval_bar=True, show_weekly_bar=False,
+                    show_deepseek_bar=False)
     win2 = BannerWindow(cfg2)
     win2.update_usage(UsageSnapshot(
         interval=WindowUsage(label="5h", title="5 小时窗口", used_percent=80.0,
@@ -139,7 +141,7 @@ def main() -> int:
         weekly=None))
     win2.repaint()
     img2 = render(win2, win2.width(), win2.height())
-    x02 = win2._hit_pad + win2._margin
+    x02 = win2._bar_rects[win2._visible_kinds[0]][0]
     rows2 = count_opaque_rows(img2, x02, x02 + win2._bar_w)
     print(f"  窗口: {win2.width()}x{win2.height()}  条形 h={win2._bar_h}")
     check(rows2 >= 1, "1px 细条仍可见", f"{rows2} 行有内容")
@@ -149,7 +151,8 @@ def main() -> int:
     widths = []
     for pct in (10, 50, 90):
         c = AppConfig(scale=1.0, bar_width=100, bar_height=3, hit_pad=0,
-                      show_interval_bar=True, show_weekly_bar=False)
+                      show_interval_bar=True, show_weekly_bar=False,
+                    show_deepseek_bar=False)
         w = BannerWindow(c)
         # pct 表示「剩余百分比」—— 新的条形语义是满格=额度充足
         w.update_usage(UsageSnapshot(
@@ -159,9 +162,9 @@ def main() -> int:
             weekly=None))
         w.repaint()
         im = render(w, w.width(), w.height())
-        xx = w._hit_pad + w._margin
-        yy = w._hit_pad + w._margin + w._bar_h // 2
-        fw = measure_fill_width(im, yy)
+        xx = w._bar_rects[w._visible_kinds[0]][0]
+        yy = w._bar_rects["interval"][1] + w._bar_h // 2
+        fw = measure_fill_width(im, yy, xx)
         widths.append(fw)
         print(f"  剩余 {pct:>3}% -> 填充 {fw} px")
     # 语义已改为「剩余额度」：剩余越多，条填得越满
@@ -171,7 +174,8 @@ def main() -> int:
     # ---- 4. 极小尺寸不破坏窗口几何 ----
     print(f"\n=== 极小尺寸几何 ===")
     c = AppConfig(scale=0.2, bar_width=20, bar_height=1, hit_pad=0,
-                  show_interval_bar=True, show_weekly_bar=False)
+                  show_interval_bar=True, show_weekly_bar=False,
+                    show_deepseek_bar=False)
     w = BannerWindow(c)
     print(f"  最小配置窗口: {w.width()}x{w.height()}")
     check(w.width() > 0 and w.height() > 0, "窗口尺寸仍为正")

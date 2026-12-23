@@ -107,9 +107,35 @@ class SettingsDialog(QDialog):
         self.sp_timeout.setSuffix(" 秒")
         form.addRow("请求超时", self.sp_timeout)
 
+        form.addRow(QLabel("── DeepSeek 余额 ──"))
+
+        self.ed_deepseek_key = QLineEdit()
+        self.ed_deepseek_key.setPlaceholderText("sk-... （DeepSeek 开放平台 API Key）")
+        self.ed_deepseek_key.setEchoMode(QLineEdit.EchoMode.Password)
+        show_ds_key = QCheckBox("显示")
+        show_ds_key.toggled.connect(
+            lambda on: self.ed_deepseek_key.setEchoMode(
+                QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password)
+        )
+        ds_row = QHBoxLayout()
+        ds_row.addWidget(self.ed_deepseek_key, 1)
+        ds_row.addWidget(show_ds_key)
+        ds_holder = QWidget()
+        ds_holder.setLayout(ds_row)
+        form.addRow("DeepSeek API Key", ds_holder)
+
+        self.sp_ds_full = QSpinBox()
+        self.sp_ds_full.setRange(1, 1000000)
+        self.sp_ds_full.setSuffix(" 元")
+        self.sp_ds_full.setToolTip(
+            "余额达到该金额即视为 100%（满格）。\n"
+            "例如默认 200 元时，余额 110 元显示为 55%。")
+        form.addRow("满格基准余额", self.sp_ds_full)
+
         hint = QLabel(
-            "密钥获取：MiniMax 开放平台 → 用户中心 → Token 方案 / 订阅管理。\n"
-            "本工具仅读取用量数据，不会产生任何计费调用。"
+            "密钥获取：MiniMax 开放平台 → 用户中心 → Token 方案 / 订阅管理；\n"
+            "DeepSeek 开放平台 → API Keys。\n"
+            "本工具仅读取用量与余额数据，不会产生任何计费调用。"
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #6B7280; font-size: 11px;")
@@ -120,6 +146,8 @@ class SettingsDialog(QDialog):
         page = QWidget()
         form = QFormLayout(page)
 
+        self.ck_deepseek = QCheckBox("显示 DeepSeek 余额进度条（最上方）")
+        form.addRow(self.ck_deepseek)
         self.ck_interval = QCheckBox("显示 5 小时窗口进度条")
         form.addRow(self.ck_interval)
         self.ck_weekly = QCheckBox("显示每周窗口进度条")
@@ -127,7 +155,8 @@ class SettingsDialog(QDialog):
 
         tip = QLabel(
             "进度条本身即全部常驻信息。满格代表额度充足，\n"
-            "消耗时从右向左变短；鼠标悬停可看到剩余百分比与重置倒计时。"
+            "消耗时从右向左变短；鼠标悬停可看到剩余百分比与重置倒计时。\n"
+            "左侧 ONAIR 灯在两次检测之间检测到任意一条有消耗时亮起橙色。"
         )
         tip.setWordWrap(True)
         tip.setStyleSheet("color: #6B7280; font-size: 11px;")
@@ -306,7 +335,10 @@ class SettingsDialog(QDialog):
         self.ed_group_id.setText(c.group_id)
         self.sp_refresh.setValue(int(c.refresh_interval))
         self.sp_timeout.setValue(int(c.timeout))
+        self.ed_deepseek_key.setText(c.deepseek_api_key)
+        self.sp_ds_full.setValue(int(c.deepseek_full_balance))
 
+        self.ck_deepseek.setChecked(c.show_deepseek_bar)
         self.ck_interval.setChecked(c.show_interval_bar)
         self.ck_weekly.setChecked(c.show_weekly_bar)
         self.sp_scale.setValue(float(c.scale))
@@ -341,7 +373,10 @@ class SettingsDialog(QDialog):
             "group_id": self.ed_group_id.text().strip(),
             "refresh_interval": int(self.sp_refresh.value()),
             "timeout": int(self.sp_timeout.value()),
+            "deepseek_api_key": self.ed_deepseek_key.text().strip(),
+            "deepseek_full_balance": float(self.sp_ds_full.value()),
 
+            "show_deepseek_bar": self.ck_deepseek.isChecked(),
             "show_interval_bar": self.ck_interval.isChecked(),
             "show_weekly_bar": self.ck_weekly.isChecked(),
             "scale": float(self.sp_scale.value()),

@@ -115,12 +115,12 @@ def main() -> int:
         check(rect.right > rect.left and rect.bottom > rect.top,
               "面板有实际尺寸")
 
-    # 面板文本
+    # 面板文本（三条）
     from PySide6.QtWidgets import QLabel
     texts = [l.text() for l in panel.findChildren(QLabel)]
     print(f"       面板文本: {texts}")
-    check(texts == ["5H: 81%, 2.1h", "1W: 71%, 3.2d"],
-          "面板显示两行短格式", str(texts))
+    check(texts == ["DS: --", "5H: 81%, 2.1h", "1W: 71%, 3.2d"],
+          "面板显示三行短格式", str(texts))
 
     # 面板样式（原生亚克力 + 干净深色卡片）
     style = panel.styleSheet()
