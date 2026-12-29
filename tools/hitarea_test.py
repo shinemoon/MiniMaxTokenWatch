@@ -99,15 +99,16 @@ def main():
                                        QPoint(500 + bx2 + 50, 400 + hot_y2)))
     print(f"  [OK] 条形下方热区(y={hot_y2})同样可拖动")
 
-    # --- 4) tooltip 三行短格式：DS / 5H / 1W ---
+    # --- 4) tooltip 四行短格式：DS / 5H / 1W / MIMO ---
     tip = win.toolTip()
     lines = [ln for ln in tip.splitlines() if ln.strip()]
-    assert len(lines) == 3, f"提示应为三行: {tip!r}"
+    assert len(lines) == 4, f"提示应为四行: {tip!r}"
     assert lines[0].startswith("DS:"), lines[0]
     assert lines[1].startswith("5H:"), lines[1]
     assert lines[2].startswith("1W:"), lines[2]
+    assert lines[3].startswith("MIMO:"), lines[3]
     assert "%" in lines[1] and "%" in lines[2], tip
-    print("  [OK] 悬停提示为三行短格式")
+    print("  [OK] 悬停提示为四行短格式")
     print(f"       {'  |  '.join(lines)}")
 
     # --- 5) 命中区域随条高自适应：细条也有足够热区 ---

@@ -129,7 +129,7 @@ def main() -> int:
     check(c.red() > c.blue(), "额度告急时转为红色", f"#{c.red():02X}{c.green():02X}{c.blue():02X}")
 
     # ================= 2. 提示格式 =================
-    print("\n=== 提示格式：三行短文本 ===")
+    print("\n=== 提示格式：四行短文本 ===")
     now = int(time.time() * 1000)
     snap = UsageSnapshot(
         interval=WindowUsage("5h", "5 小时窗口", 19.0, 81.0, False,
@@ -143,10 +143,11 @@ def main() -> int:
     tip = win.toolTip()
     lines = [ln for ln in tip.splitlines() if ln.strip()]
     print(f"  提示内容: {lines}")
-    check(len(lines) == 3, "提示恰为三行", str(len(lines)))
+    check(len(lines) == 4, "提示恰为四行", str(len(lines)))
     check(lines[0] == "DS: 55%, ¥110", "第一行（DeepSeek）格式正确", lines[0])
     check(lines[1] == "5H: 81%, 2.1h", "第二行格式正确", lines[1])
     check(lines[2] == "1W: 71%, 3.2d", "第三行格式正确", lines[2])
+    check(lines[3].startswith("MIMO:"), "第四行（MiMo 年度）格式正确", lines[3])
     check("已用" not in tip and "剩余" not in tip,
           "提示不再包含冗余的已用/剩余文字")
 
@@ -190,11 +191,11 @@ def main() -> int:
         win2._show_tip_panel()
     check(win2._tip_panel is not None, "自定义提示面板已创建")
     check(win2._tip_panel.isVisible(), "提示面板可见")
-    check(len(win2._tip_labels) == 3, "面板含三个标签", str(len(win2._tip_labels)))
+    check(len(win2._tip_labels) == 4, "面板含四个标签", str(len(win2._tip_labels)))
     lbl_texts = [l.text() for l in win2._tip_labels if not l.isHidden()]
     print(f"  面板文本: {lbl_texts}")
-    check(len(lbl_texts) == 3, "面板显示三行内容")
-    check(all(t.startswith(("DS:", "5H:", "1W:")) for t in lbl_texts),
+    check(len(lbl_texts) == 4, "面板显示四行内容")
+    check(all(t.startswith(("DS:", "5H:", "1W:", "MIMO:")) for t in lbl_texts),
           "面板内容为短格式", str(lbl_texts))
     # 面板不抢鼠标
     check(win2._tip_panel.testAttribute(

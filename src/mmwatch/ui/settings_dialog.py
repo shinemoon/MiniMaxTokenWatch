@@ -132,10 +132,36 @@ class SettingsDialog(QDialog):
             "例如默认 200 元时，余额 110 元显示为 55%。")
         form.addRow("满格基准余额", self.sp_ds_full)
 
+        form.addRow(QLabel("── 小米 MiMo Token Plan（年度）──"))
+
+        self.ed_mimo_key = QLineEdit()
+        self.ed_mimo_key.setPlaceholderText("tp-... / ttp-... （Token Plan 专属 Key）")
+        self.ed_mimo_key.setEchoMode(QLineEdit.EchoMode.Password)
+        show_mimo_key = QCheckBox("显示")
+        show_mimo_key.toggled.connect(
+            lambda on: self.ed_mimo_key.setEchoMode(
+                QLineEdit.EchoMode.Normal if on else QLineEdit.EchoMode.Password)
+        )
+        mimo_row = QHBoxLayout()
+        mimo_row.addWidget(self.ed_mimo_key, 1)
+        mimo_row.addWidget(show_mimo_key)
+        mimo_holder = QWidget()
+        mimo_holder.setLayout(mimo_row)
+        form.addRow("MiMo API Key", mimo_holder)
+
+        self.cb_mimo_cluster = QComboBox()
+        self.cb_mimo_cluster.addItem("中国集群（token-plan-cn）", "cn")
+        self.cb_mimo_cluster.addItem("新加坡集群（token-plan-sgp）", "sgp")
+        self.cb_mimo_cluster.addItem("欧洲集群（token-plan-ams）", "ams")
+        self.cb_mimo_cluster.setToolTip(
+            "需与购买套餐时 Token Plan 页面展示的 Base URL 集群一致。")
+        form.addRow("集群", self.cb_mimo_cluster)
+
         hint = QLabel(
             "密钥获取：MiniMax 开放平台 → 用户中心 → Token 方案 / 订阅管理；\n"
-            "DeepSeek 开放平台 → API Keys。\n"
-            "本工具仅读取用量与余额数据，不会产生任何计费调用。"
+            "DeepSeek 开放平台 → API Keys；MiMo → Token Plan 页面专属 Key\n"
+            "（tp- 个人版 / ttp- 团队版，仅创建时可见，与按量付费 sk- Key 不通用）。\n"
+            "本工具仅调用只读额度接口，不会产生任何计费调用。"
         )
         hint.setWordWrap(True)
         hint.setStyleSheet("color: #6B7280; font-size: 11px;")
@@ -152,11 +178,14 @@ class SettingsDialog(QDialog):
         form.addRow(self.ck_interval)
         self.ck_weekly = QCheckBox("显示每周窗口进度条")
         form.addRow(self.ck_weekly)
+        self.ck_mimo = QCheckBox("显示 MiMo 年度额度条（底部长条）")
+        form.addRow(self.ck_mimo)
 
         tip = QLabel(
             "进度条本身即全部常驻信息。满格代表额度充足，\n"
             "消耗时从右向左变短；鼠标悬停可看到剩余百分比与重置倒计时。\n"
-            "左侧 ONAIR 灯在两次检测之间检测到任意一条有消耗时亮起橙色。"
+            "左侧 ONAIR 灯在两次检测之间检测到任意一条有消耗时亮起橙色；\n"
+            "底部 MiMo 年度条按年度节奏显示黄（超前）/绿（健康）两色。"
         )
         tip.setWordWrap(True)
         tip.setStyleSheet("color: #6B7280; font-size: 11px;")
@@ -192,6 +221,14 @@ class SettingsDialog(QDialog):
             "填 0 表示按条高自动推算。\n"
             "条形可以画得很细，热区单独撑开 —— 两者互不影响。")
         form.addRow("鼠标热区边距", self.sp_hit_pad)
+
+        self.sp_mimo_span = QSpinBox()
+        self.sp_mimo_span.setRange(1, 8)
+        self.sp_mimo_span.setSuffix(" × 单条宽度")
+        self.sp_mimo_span.setToolTip(
+            "底部 MiMo 年度条的长度 = 上方单条进度条宽度 × 该倍数。\n"
+            "默认 3，即等于其余三条宽度之和；设为 1 则与单条等宽。")
+        form.addRow("MiMo 条长度倍数", self.sp_mimo_span)
 
         # ---- 实际生效值实时预览 ----
         # 关键：宽度/高度/热区在配置里是「基础值」，屏幕上真正画出来的是
@@ -337,10 +374,15 @@ class SettingsDialog(QDialog):
         self.sp_timeout.setValue(int(c.timeout))
         self.ed_deepseek_key.setText(c.deepseek_api_key)
         self.sp_ds_full.setValue(int(c.deepseek_full_balance))
+        self.ed_mimo_key.setText(c.mimo_api_key)
+        idx = self.cb_mimo_cluster.findData(c.mimo_cluster)
+        self.cb_mimo_cluster.setCurrentIndex(max(0, idx))
 
         self.ck_deepseek.setChecked(c.show_deepseek_bar)
         self.ck_interval.setChecked(c.show_interval_bar)
         self.ck_weekly.setChecked(c.show_weekly_bar)
+        self.ck_mimo.setChecked(c.show_mimo_bar)
+        self.sp_mimo_span.setValue(int(c.mimo_bar_span))
         self.sp_scale.setValue(float(c.scale))
         self.sp_bar_w.setValue(int(c.bar_width))
         self.sp_bar_h.setValue(int(c.bar_height))
@@ -375,10 +417,14 @@ class SettingsDialog(QDialog):
             "timeout": int(self.sp_timeout.value()),
             "deepseek_api_key": self.ed_deepseek_key.text().strip(),
             "deepseek_full_balance": float(self.sp_ds_full.value()),
+            "mimo_api_key": self.ed_mimo_key.text().strip(),
+            "mimo_cluster": self.cb_mimo_cluster.currentData(),
 
             "show_deepseek_bar": self.ck_deepseek.isChecked(),
             "show_interval_bar": self.ck_interval.isChecked(),
             "show_weekly_bar": self.ck_weekly.isChecked(),
+            "show_mimo_bar": self.ck_mimo.isChecked(),
+            "mimo_bar_span": int(self.sp_mimo_span.value()),
             "scale": float(self.sp_scale.value()),
             "bar_width": int(self.sp_bar_w.value()),
             "bar_height": int(self.sp_bar_h.value()),

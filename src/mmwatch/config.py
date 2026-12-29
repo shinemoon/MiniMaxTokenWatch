@@ -42,10 +42,17 @@ DEFAULTS: Dict[str, Any] = {
     "deepseek_api_key": "",
     "deepseek_full_balance": 200.0,  # 余额达到该金额即 100%（满格）
 
+    # 小米 MiMo Token Plan 年度额度（与上面两路并行）
+    "mimo_api_key": "",              # Token Plan 专属 Key：tp- / ttp-
+    "mimo_cluster": "cn",             # cn | sgp | ams
+    "mimo_bar_span": 3,               # 年度条长度 = 上方单条宽度 × 该倍数
+                                      # 默认 3 = 其余三条宽度之和
+
     # --- 显示 ---
     "show_deepseek_bar": True,   # DeepSeek 余额（最上方）
     "show_interval_bar": True,   # 5 小时窗口
     "show_weekly_bar": True,     # 每周窗口
+    "show_mimo_bar": True,       # MiMo 年度条（底部长条）
     "scale": 1.0,                # 整体缩放
     "bar_width": 220,            # 进度条像素宽度
     "bar_height": 10,            # 进度条像素高度
@@ -126,9 +133,14 @@ class AppConfig:
     deepseek_api_key: str = ""
     deepseek_full_balance: float = 200.0
 
+    mimo_api_key: str = ""
+    mimo_cluster: str = "cn"
+    mimo_bar_span: int = 3
+
     show_deepseek_bar: bool = True
     show_interval_bar: bool = True
     show_weekly_bar: bool = True
+    show_mimo_bar: bool = True
     scale: float = 1.0
     bar_width: int = 220
     bar_height: int = 10

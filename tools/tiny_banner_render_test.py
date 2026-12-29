@@ -42,10 +42,11 @@ def render(win: BannerWindow, w: int, h: int) -> QImage:
     return img
 
 
-def count_opaque_rows(img: QImage, x0: int, x1: int) -> int:
-    """统计指定列区间内有内容的行数。"""
+def count_opaque_rows(img: QImage, x0: int, x1: int,
+                     y1: int | None = None) -> int:
+    """统计指定列区间内有内容的行数；y1 可限定只扫描上方三条区域。"""
     rows = 0
-    for y in range(img.height()):
+    for y in range(min(img.height(), y1) if y1 else img.height()):
         for x in range(x0, x1):
             if img.pixelColor(x, y).alpha() > 20:
                 rows += 1
@@ -107,7 +108,8 @@ def main() -> int:
     x0 = win._bar_rects[win._visible_kinds[0]][0]
     x1 = x0 + win._bar_w
     y0 = win._bar_rects["interval"][1]
-    rows = count_opaque_rows(img, x0, x1)
+    rows = count_opaque_rows(img, x0, x1,
+                             win._hit_pad + win._visual_h)
     check(rows >= 2, "2px 细条能渲染出可见像素",
           f"{rows} 行有内容")
     check(rows <= len(win._visible_kinds) * (win._bar_h + 4),

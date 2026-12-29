@@ -5,10 +5,12 @@
 - **无面板**：不绘制圆角底板，窗口本体只有进度条本身与左侧 ONAIR 灯。
   为了让轨道在任何壁纸上都能辨识，轨道采用"半透明浅色 + 深色描边"的双层绘制，
   而不是单一颜色填充——否则在深色壁纸上浅色轨道会消失在背景里。
-- **单窗口三条目**：DeepSeek 余额、5 小时窗口、每周窗口三条进度条
-  位于同一个顶层窗口内，因此天然作为一个整体，拖动时一起移动。
-- **ONAIR 灯**：左侧一个正方形指示灯，边长等于三条进度条的视觉总高度。
-  两次检测之间任意一条额度出现消耗时亮橙色，否则浅灰。
+- **单窗口四条目**：DeepSeek 余额、5 小时窗口、每周窗口三条进度条
+  位于同一个顶层窗口内，因此天然作为一个整体，拖动时一起移动；
+  底部再横贯一条 MiMo 年度额度条（长度 = 上方单条宽度 × mimo_bar_span，
+  默认 3 即三条之和）。
+- **ONAIR 灯**：左侧一个正方形指示灯，边长等于三条进度条的视觉总高度
+  （不含底部的年度条）。两次检测之间任意一条额度出现消耗时亮橙色，否则浅灰。
 - **信息延迟展示**：常驻界面只呈现进度条与灯，百分比与重置倒计时/余额
   在鼠标悬停时以提示框呈现，保持桌面整洁。
 - **独立顶层窗口**：不设 Qt 父对象，避免被父窗口裁剪；
@@ -32,11 +34,17 @@ from ..config import effective_hit_pad, effective_size
 #: 三条进度条的固定顺序（DeepSeek 余额在最上方）
 KINDS = ("deepseek", "interval", "weekly")
 
+#: 底部独立的 MiMo 年度条。它不参与灯的边长与上方三条的纵排布局，
+#: 因此刻意不放进 KINDS，避免改动既有几何语义。
+MIMO_KIND = "mimo"
+ALL_KINDS = KINDS + (MIMO_KIND,)
+
 #: 各条目对应的显隐配置键
 VISIBILITY_KEYS = {
     "deepseek": "show_deepseek_bar",
     "interval": "show_interval_bar",
     "weekly": "show_weekly_bar",
+    MIMO_KIND: "show_mimo_bar",
 }
 
 #: 窗口标题（tooltip 与错误提示中区分条目用）
@@ -44,6 +52,7 @@ WINDOW_TITLES = {
     "deepseek": "DeepSeek 余额",
     "interval": "5 小时窗口",
     "weekly": "每周窗口",
+    MIMO_KIND: "MiMo 年度额度",
 }
 
 #: 悬停提示用的短标签，格式形如 ``5H: 81%, 2.1h`` / ``DS: 55%, ¥110``
@@ -51,6 +60,7 @@ SHORT_TITLES = {
     "deepseek": "DS",
     "interval": "5H",
     "weekly": "1W",
+    MIMO_KIND: "MIMO",
 }
 
 #: MiniMax 的两个条目（DeepSeek 是独立数据源，不受其错误影响）
@@ -61,6 +71,10 @@ ONAIR_ON_BG = "#FF8C00"       # 亮橙色（有消耗）
 ONAIR_OFF_BG = "#D6D6D8"      # 浅灰色（无消耗）
 ONAIR_BORDER = "#3C3C3C"      # 深灰色圆角边线
 ONAIR_TEXT = "#000000"        # 黑色 Arial 粗体
+
+#: MiMo 年度条配色：消耗比例超过时间进度 -> 黄，否则绿
+MIMO_AHEAD_COLOR = "#F5A524"
+MIMO_OK_COLOR = "#30A46C"
 
 #: 悬停宽限边距（像素）：指针离开窗口矩形这么多像素内，提示仍然保留。
 #:
@@ -92,11 +106,13 @@ class BannerWindow(QWidget):
     def __init__(self, cfg, parent: Optional[QWidget] = None) -> None:
         super().__init__(parent)
         self.cfg = cfg
-        self.usages: dict = {k: None for k in KINDS}   # kind -> WindowUsage
-        self.errors: dict = {k: "" for k in KINDS}       # kind -> 错误文案
+        self.usages: dict = {k: None for k in ALL_KINDS}   # kind -> WindowUsage
+        self.errors: dict = {k: "" for k in ALL_KINDS}       # kind -> 错误文案
         self.error_kind: str = ""
         #: ONAIR 灯：两次检测之间任意一条有消耗时为 True
         self._onair = False
+        #: MiMo 年度条状态：True=超前消耗（黄）/False=节奏健康（绿）
+        self._mimo_ahead: Optional[bool] = None
 
         self._dragging = False
         self._drag_offset = QPoint()
@@ -179,18 +195,44 @@ class BannerWindow(QWidget):
         self._visible_kinds = [k for k in KINDS if self._is_enabled(k)]
         if not self._visible_kinds:
             self._visible_kinds = [KINDS[0]]
+        self._mimo_visible = self._is_enabled(MIMO_KIND)
 
         n = len(self._visible_kinds)
-        # 视觉内容高度 = 三条条 + 间距 + 上下视觉边距
+        # 上方视觉内容高度 = 三条条 + 间距 + 上下视觉边距
         visual_h = self._margin * 2 + n * self._bar_h + (n - 1) * self._gap
-        # 灯是正方形，边长 = 进度条的视觉总高度
+        # 灯是正方形，边长 = 上方三条进度条的视觉总高度（不含年度条）
         self._lamp_size = visual_h
-        # 窗口高度 = 视觉高度 + 上下热区
-        h = visual_h + self._hit_pad * 2
-        # 窗口宽度 = 热区 + 视觉边距 + 灯 + 灯间距 + 进度条 + 视觉边距 + 热区
-        w = (self._hit_pad * 2 + self._margin * 2 + self._lamp_size
-             + self._lamp_gap + self._bar_w)
         self._visual_h = visual_h
+
+        # 上方区域所需宽度 = 热区 + 视觉边距 + 灯 + 灯间距 + 进度条 + 边距 + 热区
+        upper_w = (self._hit_pad * 2 + self._margin * 2 + self._lamp_size
+                   + self._lamp_gap + self._bar_w)
+        upper_bottom = self._hit_pad + visual_h
+
+        # ---- 底部 MiMo 年度条 ----
+        # 长度 = 上方单条宽度 × mimo_bar_span，默认 3 即「其余三条之和」。
+        # 左端与 ONAIR 灯左对齐，横贯整个组合下方。
+        mimo_x = self._hit_pad + self._margin
+        mimo_y = upper_bottom + self._gap
+        span = max(1, min(8, int(getattr(c, "mimo_bar_span", 3) or 3)))
+        mimo_w = span * self._bar_w
+        # 长条是上方单条宽度的数倍，可能被放大到超出屏幕。
+        # 按屏幕可用宽度钳制一次，避免「调宽后右缘出界、只看到一小截」。
+        screen = QApplication.primaryScreen()
+        if screen is not None:
+            avail_w = screen.availableGeometry().width()
+            max_w = avail_w - (mimo_x + self._margin + self._hit_pad) - 2
+            if max_w > 0:
+                mimo_w = max(min(mimo_w, max_w), min(self._bar_w, max_w))
+        self._mimo_rect = (mimo_x, mimo_y, mimo_w, self._bar_h) \
+            if self._mimo_visible else None
+
+        if self._mimo_visible:
+            h = mimo_y + self._bar_h + self._margin + self._hit_pad
+            w = max(upper_w, mimo_x + mimo_w + self._margin + self._hit_pad)
+        else:
+            h = visual_h + self._hit_pad * 2
+            w = upper_w
         self.setFixedSize(w, h)
         self.updateGeometry()
 
@@ -223,9 +265,18 @@ class BannerWindow(QWidget):
     # ---------------- 颜色 ----------------
 
     def _usage_color(self, kind: str) -> QColor:
-        """按剩余量返回颜色：绿 -> 黄 -> 红。"""
+        """按剩余量返回颜色：绿 -> 黄 -> 红。
+
+        MiMo 年度条是例外：它**不走阈值告警**，而是按年度节奏在
+        黄（超前消耗）/ 绿（节奏健康）两色之间切换。
+        """
         if self.errors.get(kind):
             return QColor("#E5484D")
+        if kind == MIMO_KIND:
+            if self._mimo_ahead is None:
+                return QColor("#8B8B8B")
+            return QColor(MIMO_AHEAD_COLOR if self._mimo_ahead
+                         else MIMO_OK_COLOR)
         u = self.usages.get(kind)
         if u is None:
             return QColor("#8B8B8B")
@@ -273,6 +324,24 @@ class BannerWindow(QWidget):
         self._refresh_tooltip()
         self.update()
 
+    def update_mimo(self, usage=None, ahead: Optional[bool] = None,
+                    error: str = "", kind: str = "network") -> None:
+        """单独更新底部 MiMo 年度条。
+
+        ``ahead`` 由 :func:`mmwatch.mimo_api.year_progress` 给出：
+        True=已用比例超过时间进度（黄），False=节奏健康（绿）。
+        """
+        self.errors[MIMO_KIND] = error or ""
+        if error:
+            self.usages[MIMO_KIND] = None
+            self._mimo_ahead = None
+            self.error_kind = kind
+        else:
+            self.usages[MIMO_KIND] = usage
+            self._mimo_ahead = ahead
+        self._refresh_tooltip()
+        self.update()
+
     def set_onair(self, active: bool) -> None:
         """设置 ONAIR 灯状态（两次检测之间是否有消耗）。"""
         if self._onair != bool(active):
@@ -288,7 +357,7 @@ class BannerWindow(QWidget):
         self.update()
 
     def clear_error(self) -> None:
-        self.errors = {k: "" for k in KINDS}
+        self.errors = {k: "" for k in ALL_KINDS}
         self.error_kind = ""
         self._refresh_tooltip()
         self.update()
@@ -354,6 +423,8 @@ class BannerWindow(QWidget):
         保持面板克制。
         """
         lines = [self._line_text(k) for k in self._visible_kinds]
+        if getattr(self, "_mimo_visible", False):
+            lines.append(self._line_text(MIMO_KIND))
         self._tooltip_lines = lines
         self.setToolTip("\n".join(lines))
         # 自定义面板已显示时同步刷新内容
@@ -402,7 +473,7 @@ class BannerWindow(QWidget):
         layout.setSpacing(3)
 
         self._tip_labels = []
-        for _ in range(len(KINDS)):
+        for _ in range(len(ALL_KINDS)):
             lbl = QLabel()
             lbl.setStyleSheet(
                 "color: #FFFFFF;"
@@ -581,6 +652,9 @@ class BannerWindow(QWidget):
         for kind in self._visible_kinds:
             x, y, w, h = self._bar_rects[kind]
             self._draw_bar(p, x, y, w, h, kind)
+        if getattr(self, "_mimo_visible", False) and self._mimo_rect:
+            x, y, w, h = self._mimo_rect
+            self._draw_bar(p, x, y, w, h, MIMO_KIND)
 
     def _draw_onair(self, p: QPainter) -> None:
         """绘制左侧正方形 ONAIR 灯。
@@ -856,6 +930,10 @@ class BannerController(QObject):
     def update_deepseek(self, usage=None, error: str = "",
                         kind: str = "network") -> None:
         self.window.update_deepseek(usage, error, kind)
+
+    def update_mimo(self, usage=None, ahead=None, error: str = "",
+                    kind: str = "network") -> None:
+        self.window.update_mimo(usage, ahead, error, kind)
 
     def set_onair(self, active: bool) -> None:
         self.window.set_onair(active)

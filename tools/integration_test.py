@@ -69,7 +69,10 @@ def main():
 
     # 5) 位置恢复
     w.restore_position([100, 120])
-    assert (w.x(), w.y()) == (100, 120), (w.x(), w.y())
+    # 位置会被 _clamp_to_screen 按当前窗口宽度钳制（年度条让窗口更宽），
+    # 因此断言「钳制后的合法位置」而非硬编码坐标。
+    expect_x, expect_y = w._clamp_to_screen(100, 120)
+    assert (w.x(), w.y()) == (expect_x, expect_y), (w.x(), w.y())
     print("  [OK] 位置恢复")
 
     # 6) 隐藏其中一条后，窗口高度应减小（只剩两条）
@@ -98,27 +101,33 @@ def main():
     )
     ctrl.banners.update_usage(snap)
     tip = w.toolTip()
-    # 提示三行短格式：DS / 5H / 1W
+    # 提示四行短格式：DS / 5H / 1W / MIMO
     lines = [ln for ln in tip.splitlines() if ln.strip()]
-    assert len(lines) == 3, f"提示应为三行: {tip!r}"
+    assert len(lines) == 4, f"提示应为四行: {tip!r}"
     assert lines[1].startswith("5H:"), lines[1]
     assert lines[2].startswith("1W:"), lines[2]
+    assert lines[3].startswith("MIMO:"), lines[3]
     assert "81%" in lines[1], lines[1]
     assert "71%" in lines[2], lines[2]
     # 时间单位：5 小时窗口用 h，每周窗口用 d
     assert lines[1].endswith("h") or lines[1].endswith("m"), lines[1]
     assert lines[2].endswith("d") or lines[2].endswith("h"), lines[2]
-    print("  [OK] 悬停提示为三行短格式 (DS/5H/1W + 百分比 + 倒计时)")
-    print(f"       {lines[0]}  |  {lines[1]}  |  {lines[2]}")
+    print("  [OK] 悬停提示为四行短格式 (DS/5H/1W/MIMO + 百分比 + 倒计时)")
+    print(f"       {lines[0]}  |  {lines[1]}  |  {lines[2]}  |  {lines[3]}")
 
-    # 9) 常驻界面不含文字：窗口 = 视觉层(边距*2 + 条高*N + 间距) + 上下热区
-    expect_h = (w._margin * 2 + w._bar_h * 3 + w._gap * 2) + w._hit_pad * 2
+    # 9) 常驻界面不含文字：窗口 = 上方视觉层 + 底部年度条 + 上下热区
+    if w._mimo_visible:
+        expect_h = (w._mimo_rect[1] + w._bar_h + w._margin + w._hit_pad)
+    else:
+        expect_h = w._visual_h + w._hit_pad * 2
     assert w.height() == expect_h, (w.height(), expect_h)
-    print(f"  [OK] 窗口高度 = 视觉层({w._visual_h}px) + 热区({w._hit_pad}*2) "
-          f"= {w.height()}px")
+    print(f"  [OK] 窗口高度 = 上方视觉层({w._visual_h}px) + 年度条 + "
+          f"热区({w._hit_pad}*2) = {w.height()}px")
 
     # 9b) 命中热区应显著大于条形本身 —— 这正是"好选中"的关键
     bar_area = w._bar_w * w._bar_h * 3
+    if w._mimo_visible:
+        bar_area += w._mimo_rect[2] * w._bar_h
     hit_area = w.width() * w.height()
     assert hit_area > bar_area * 2, \
         f"命中区域({hit_area}px²) 应显著大于条形面积({bar_area}px²)"

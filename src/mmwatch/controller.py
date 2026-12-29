@@ -2,8 +2,9 @@
 
 架构：
 - QApplication 主线程负责 UI 与定时器。
-- MiniMax 用量与 DeepSeek 余额**并行**在线程池中查询，互不阻塞。
-- 结果按「检测轮次」聚合：一轮内两路都返回后，统一更新界面并
+- MiniMax 用量、DeepSeek 余额、MiMo 年度额度**三路并行**在线程池中查询，
+  互不阻塞。
+- 结果按「检测轮次」聚合：一轮内三路都返回后，统一更新界面并
   与上一轮比较，判定 ONAIR 灯是否点亮。
 
 ONAIR 判据是「任意一条对应的**已消耗量**增加」：
@@ -16,6 +17,7 @@ ONAIR 判据是「任意一条对应的**已消耗量**增加」：
   ``used_percent`` / ``100 - remaining_percent``。
 - DeepSeek 一条：``满格基准 - 原样余额``（已消耗金额，Decimal 精确），
   与余额下降严格等价。
+- MiMo 一条：``quota.used_credits``（年度已用积分，Decimal 整数精度）。
 
 全部用 Decimal 无损比较，无阈值：任意幅度的消耗增量都会点亮。
 """
@@ -35,6 +37,8 @@ from .autostart import is_autostart_enabled, set_autostart
 from .config import ConfigStore
 from .deepseek_api import (DeepSeekBalanceClient, DeepSeekSnapshot,
                            balance_to_consumed)
+from .mimo_api import (MimoPlanClient, MimoSnapshot, mimo_to_usage,
+                       progress_text, year_progress)
 from .ui.banner import BannerController, KINDS
 from .ui.settings_dialog import SettingsDialog
 
@@ -118,6 +122,33 @@ class _DeepSeekFetchTask(QRunnable):
     def run(self) -> None:
         client = DeepSeekBalanceClient(self._api_key, self._timeout,
                                        self._full_balance)
+        try:
+            snap = client.fetch()
+            self.signals.finished.emit(snap)
+        except ApiError as e:
+            self.signals.failed.emit(e.message, e.kind)
+        except Exception as e:  # noqa: BLE001
+            self.signals.failed.emit(f"未知错误：{e}", "network")
+        finally:
+            client.close()
+            self._signals_ref = None
+
+
+class _MimoFetchTask(QRunnable):
+    """在后台线程池中执行一次 MiMo 年度额度查询。"""
+
+    def __init__(self, cfg) -> None:
+        super().__init__()
+        self._api_key = cfg.mimo_api_key
+        self._cluster = cfg.mimo_cluster
+        self._timeout = cfg.timeout
+        self.signals = _FetchSignals()   # finished 携带 MimoSnapshot
+        self._signals_ref = self.signals
+        self.setAutoDelete(True)
+
+    @Slot()
+    def run(self) -> None:
+        client = MimoPlanClient(self._api_key, self._cluster, self._timeout)
         try:
             snap = client.fetch()
             self.signals.finished.emit(snap)
@@ -236,6 +267,12 @@ class Controller(QObject):
             lambda on: self._toggle_visible("weekly", on))
         menu.addAction(self.act_visible_weekly)
 
+        self.act_visible_mimo = QAction("显示 MiMo 年度条", menu, checkable=True)
+        self.act_visible_mimo.setChecked(self.cfg.show_mimo_bar)
+        self.act_visible_mimo.triggered.connect(
+            lambda on: self._toggle_visible("mimo", on))
+        menu.addAction(self.act_visible_mimo)
+
         self.act_topmost = QAction("始终置顶", menu, checkable=True)
         self.act_topmost.setChecked(self.cfg.always_on_top)
         self.act_topmost.triggered.connect(self._toggle_topmost)
@@ -277,6 +314,7 @@ class Controller(QObject):
             "deepseek": self.act_visible_deepseek,
             "interval": self.act_visible_interval,
             "weekly": self.act_visible_weekly,
+            "mimo": self.act_visible_mimo,
         }.get(kind)
         if act is not None:
             act.setChecked(on)
@@ -395,6 +433,7 @@ class Controller(QObject):
         self.act_visible_deepseek.setChecked(self.cfg.show_deepseek_bar)
         self.act_visible_interval.setChecked(self.cfg.show_interval_bar)
         self.act_visible_weekly.setChecked(self.cfg.show_weekly_bar)
+        self.act_visible_mimo.setChecked(self.cfg.show_mimo_bar)
         self.act_topmost.setChecked(self.cfg.always_on_top)
 
         # 配置变了（尤其是 API Key），立即重查
@@ -403,9 +442,9 @@ class Controller(QObject):
     # ---------------- 刷新 ----------------
 
     def refresh(self) -> None:
-        """触发一次「检测轮次」：并行查询 MiniMax 与 DeepSeek。
+        """触发一次「检测轮次」：并行查询 MiniMax、DeepSeek 与 MiMo。
 
-        两路结果都返回后才统一更新界面，并据此与上一轮比较出
+        三路结果都返回后才统一更新界面，并据此与上一轮比较出
         ONAIR 灯状态，避免先后顺序造成重复/误判。
         """
         if self._inflight:
@@ -414,8 +453,8 @@ class Controller(QObject):
         self._round_id += 1
         rid = self._round_id
         self._round = {
-            "minimax": None, "deepseek": None,
-            "mm_done": False, "ds_done": False,
+            "minimax": None, "deepseek": None, "mimo": None,
+            "mm_done": False, "ds_done": False, "mimo_done": False,
         }
         self._tasks = []
 
@@ -441,6 +480,17 @@ class Controller(QObject):
                 lambda m, k, r=rid: self._on_ds_result(None, r, m, k))
             self._tasks.append(ds)
 
+        # ---- MiMo 年度额度 ----
+        if not self.cfg.mimo_api_key:
+            self._on_mimo_result(None, rid, "未配置 MiMo Key", "auth")
+        else:
+            mo = _MimoFetchTask(self.cfg)
+            mo.signals.finished.connect(
+                lambda s, r=rid: self._on_mimo_result(s, r))
+            mo.signals.failed.connect(
+                lambda m, k, r=rid: self._on_mimo_result(None, r, m, k))
+            self._tasks.append(mo)
+
         try:
             for t in self._tasks:
                 self._pool.start(t)
@@ -465,12 +515,24 @@ class Controller(QObject):
         self._round["ds_done"] = True
         self._try_finish_round(rid)
 
+    def _on_mimo_result(self, snap, rid: int, error: str = "",
+                        kind: str = "") -> None:
+        if rid != self._round_id:
+            return
+        self._round["mimo"] = snap if error == "" else (error, kind)
+        self._round["mimo_done"] = True
+        self._try_finish_round(rid)
+
     def _try_finish_round(self, rid: int) -> None:
-        """两路都返回后统一提交本轮结果，并判定 ONAIR 灯。"""
+        """三路都返回后统一提交本轮结果，并判定 ONAIR 灯。
+
+        ``mimo_done`` 缺省视为已完成后向兼容只构造两路的旧测试/调用方。
+        """
         if rid != self._round_id:
             return
         r = self._round
-        if not (r.get("mm_done") and r.get("ds_done")):
+        if not (r.get("mm_done") and r.get("ds_done")
+                and r.get("mimo_done", True)):
             return
         self._inflight = False
 
@@ -492,6 +554,21 @@ class Controller(QObject):
         elif ds is not None:
             self.banners.update_deepseek(ds.usage)
 
+        # ---- 更新 MiMo 年度条 ----
+        mo = r.get("mimo")
+        mimo_usage = None
+        mimo_prog = None
+        mimo_info = None
+        if isinstance(mo, tuple):
+            msg, kind = mo
+            self.banners.update_mimo(None, None, msg, kind)
+        elif isinstance(mo, MimoSnapshot) and mo.info is not None:
+            mimo_info = mo.info
+            mimo_prog = year_progress(mimo_info)
+            mimo_usage = mimo_to_usage(mimo_info, mimo_prog)
+            self.banners.update_mimo(
+                mimo_usage, mimo_prog.ahead if mimo_prog else None)
+
         # ---- 组装本轮各条的剩余百分比 ----
         current: dict = {}
         if isinstance(mm, UsageSnapshot) and not mm.error:
@@ -505,6 +582,8 @@ class Controller(QObject):
             if u.has_usage:
                 current["deepseek"] = u.remaining_percent if u.remaining_percent \
                     is not None else 100.0 - (u.used_percent or 0.0)
+        if mimo_usage is not None and mimo_usage.has_usage:
+            current["mimo"] = mimo_usage.remaining_percent
 
         # ---- 组装本轮各条的「已消耗量」（ONAIR 的唯一判据）----
         # 与上面的显示百分比完全解耦：计数/已用百分比/已消耗金额
@@ -522,8 +601,11 @@ class Controller(QObject):
                 ds.info, self.cfg.deepseek_full_balance)
             if consumed_amount is not None:
                 current_consumed["deepseek"] = (consumed_amount, "amount")
+        if mimo_usage is not None and mimo_usage.consumed is not None:
+            current_consumed["mimo"] = (mimo_usage.consumed, "credits")
         ds_detail = ds.info.detail_text() \
             if isinstance(ds, DeepSeekSnapshot) and ds.info is not None else ""
+        mimo_detail = progress_text(mimo_prog) if mimo_prog is not None else ""
 
         # ---- 两次检测之间是否发生消耗 ----
         active = self._has_consumption(self._prev_consumed, current_consumed,
@@ -532,7 +614,7 @@ class Controller(QObject):
         self._prev_remaining = current
         self._prev_consumed = current_consumed
         self._prev_balance_dec = cur_balance
-        self._update_tray_tooltip(current, ds_detail)
+        self._update_tray_tooltip(current, ds_detail, mimo_detail)
 
     @staticmethod
     def _has_consumption(prev: dict, current: dict,
@@ -588,17 +670,21 @@ class Controller(QObject):
                 self.tray.showMessage(title, msg, QSystemTrayIcon.MessageIcon.Information, 5000)
             self._last_reset_at[kind] = w.reset_at
 
-    def _update_tray_tooltip(self, current: dict, ds_detail: str = "") -> None:
+    def _update_tray_tooltip(self, current: dict, ds_detail: str = "",
+                             mimo_detail: str = "") -> None:
         """更新托盘提示，与悬停提示保持同一套「剩余额度」语义。
 
-        DeepSeek 额外附上原样余额文本，方便直接读到接口精度。
+        DeepSeek 额外附上原样余额文本；MiMo 附上年度节奏天数差。
         """
         parts = []
-        for tag, kind in (("DS", "deepseek"), ("5H", "interval"), ("1W", "weekly")):
+        for tag, kind in (("DS", "deepseek"), ("5H", "interval"),
+                          ("1W", "weekly"), ("MIMO", "mimo")):
             if kind in current:
                 text = f"{tag}: {current[kind]:.0f}%"
                 if kind == "deepseek" and ds_detail:
                     text += f" ({ds_detail})"
+                if kind == "mimo" and mimo_detail:
+                    text += f" ({mimo_detail})"
                 parts.append(text)
         text = "额度用量监控"
         if parts:
