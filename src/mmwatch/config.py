@@ -45,8 +45,6 @@ DEFAULTS: Dict[str, Any] = {
     # 小米 MiMo Token Plan 年度额度（与上面两路并行）
     "mimo_api_key": "",              # Token Plan 专属 Key：tp- / ttp-
     "mimo_cluster": "cn",             # cn | sgp | ams
-    "mimo_bar_span": 3,               # 年度条长度 = 上方单条宽度 × 该倍数
-                                      # 默认 3 = 其余三条宽度之和
 
     # --- 显示 ---
     "show_deepseek_bar": True,   # DeepSeek 余额（最上方）
@@ -117,6 +115,7 @@ DEPRECATED_KEYS = (
     "pos_interval",        # 两条进度条合并为一个窗口
     "pos_weekly",          # 同上
     "window_geometry",     # 未使用
+    "mimo_bar_span",       # 年度条长度改为固定两端对齐，不再需要倍数
 )
 
 
@@ -135,7 +134,6 @@ class AppConfig:
 
     mimo_api_key: str = ""
     mimo_cluster: str = "cn"
-    mimo_bar_span: int = 3
 
     show_deepseek_bar: bool = True
     show_interval_bar: bool = True

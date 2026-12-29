@@ -222,14 +222,6 @@ class SettingsDialog(QDialog):
             "条形可以画得很细，热区单独撑开 —— 两者互不影响。")
         form.addRow("鼠标热区边距", self.sp_hit_pad)
 
-        self.sp_mimo_span = QSpinBox()
-        self.sp_mimo_span.setRange(1, 8)
-        self.sp_mimo_span.setSuffix(" × 单条宽度")
-        self.sp_mimo_span.setToolTip(
-            "底部 MiMo 年度条的长度 = 上方单条进度条宽度 × 该倍数。\n"
-            "默认 3，即等于其余三条宽度之和；设为 1 则与单条等宽。")
-        form.addRow("MiMo 条长度倍数", self.sp_mimo_span)
-
         # ---- 实际生效值实时预览 ----
         # 关键：宽度/高度/热区在配置里是「基础值」，屏幕上真正画出来的是
         # 「基础值 × 缩放」并被钳制到下限后的结果。不把实际生效值摆出来，
@@ -382,7 +374,6 @@ class SettingsDialog(QDialog):
         self.ck_interval.setChecked(c.show_interval_bar)
         self.ck_weekly.setChecked(c.show_weekly_bar)
         self.ck_mimo.setChecked(c.show_mimo_bar)
-        self.sp_mimo_span.setValue(int(c.mimo_bar_span))
         self.sp_scale.setValue(float(c.scale))
         self.sp_bar_w.setValue(int(c.bar_width))
         self.sp_bar_h.setValue(int(c.bar_height))
@@ -424,7 +415,6 @@ class SettingsDialog(QDialog):
             "show_interval_bar": self.ck_interval.isChecked(),
             "show_weekly_bar": self.ck_weekly.isChecked(),
             "show_mimo_bar": self.ck_mimo.isChecked(),
-            "mimo_bar_span": int(self.sp_mimo_span.value()),
             "scale": float(self.sp_scale.value()),
             "bar_width": int(self.sp_bar_w.value()),
             "bar_height": int(self.sp_bar_h.value()),

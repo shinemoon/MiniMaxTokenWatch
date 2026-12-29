@@ -7,8 +7,8 @@
   而不是单一颜色填充——否则在深色壁纸上浅色轨道会消失在背景里。
 - **单窗口四条目**：DeepSeek 余额、5 小时窗口、每周窗口三条进度条
   位于同一个顶层窗口内，因此天然作为一个整体，拖动时一起移动；
-  底部再横贯一条 MiMo 年度额度条（长度 = 上方单条宽度 × mimo_bar_span，
-  默认 3 即三条之和）。
+  底部再横贯一条 MiMo 年度额度条：左端与 ONAIR 灯左边缘对齐、右端与
+  上方三条的右缘对齐，长度 = 灯宽 + 灯与条的留白 + 单条宽度。
 - **ONAIR 灯**：左侧一个正方形指示灯，边长等于三条进度条的视觉总高度
   （不含底部的年度条）。两次检测之间任意一条额度出现消耗时亮橙色，否则浅灰。
 - **信息延迟展示**：常驻界面只呈现进度条与灯，百分比与重置倒计时/余额
@@ -210,20 +210,14 @@ class BannerWindow(QWidget):
         upper_bottom = self._hit_pad + visual_h
 
         # ---- 底部 MiMo 年度条 ----
-        # 长度 = 上方单条宽度 × mimo_bar_span，默认 3 即「其余三条之和」。
-        # 左端与 ONAIR 灯左对齐，横贯整个组合下方。
+        # 左端与 ONAIR 灯左边缘对齐，右端与上方三条的右缘对齐：
+        #   灯左 = mimo_x = hit_pad + margin
+        #   三条右缘 = mimo_x + lamp_size + lamp_gap + bar_w
+        # 所以长度恰好是 灯宽 + 灯间距 + 单条宽度，不需要额外倍数配置，
+        # 也不会撑宽窗口（宽度恒等于上方区域的视觉宽度）。
         mimo_x = self._hit_pad + self._margin
         mimo_y = upper_bottom + self._gap
-        span = max(1, min(8, int(getattr(c, "mimo_bar_span", 3) or 3)))
-        mimo_w = span * self._bar_w
-        # 长条是上方单条宽度的数倍，可能被放大到超出屏幕。
-        # 按屏幕可用宽度钳制一次，避免「调宽后右缘出界、只看到一小截」。
-        screen = QApplication.primaryScreen()
-        if screen is not None:
-            avail_w = screen.availableGeometry().width()
-            max_w = avail_w - (mimo_x + self._margin + self._hit_pad) - 2
-            if max_w > 0:
-                mimo_w = max(min(mimo_w, max_w), min(self._bar_w, max_w))
+        mimo_w = self._lamp_size + self._lamp_gap + self._bar_w
         self._mimo_rect = (mimo_x, mimo_y, mimo_w, self._bar_h) \
             if self._mimo_visible else None
 

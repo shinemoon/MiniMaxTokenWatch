@@ -101,7 +101,7 @@ def main() -> int:
     p.setFont(body_font)
     p.setPen(QColor("#8A8A92"))
     p.drawText(40, H - 16,
-               "底部长条 = 上方单条宽度 × 3（默认，即三条之和）；"
+               "底部长条左端对齐灯左边、右端对齐上方三条右缘；"
                "悬停提示第 4 行显示 MiMo 与天数差")
     p.end()
     img.save(OUT)

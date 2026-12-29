@@ -4,7 +4,7 @@
 1. 官方 ``/v1/platform/token_plan`` 响应解析（含错误与字段降级）
 2. 年度节奏判据（已用比例 vs 时间进度）与黄/绿切换
 3. 基于平均速度的线性外推天数差（超出预期 / 省 / 持平 / 未消耗）
-4. banner 几何（底部、长度=三条之和、灯边长不变）与两态颜色
+4. banner 几何（底部、左对齐灯左边/右对齐三条右缘、灯边长不变）与两态颜色
 5. 悬停提示第四行、设置对话框配置项
 6. Controller 三路轮次聚合 + ONAIR 纳入 MiMo 消耗
 """
@@ -177,14 +177,25 @@ def main() -> int:
     win = BannerWindow(cfg)
     r = win._mimo_rect
     check(r is not None, "默认显示底部年度条")
-    check(r[2] == 3 * win._bar_w,
-          "年度条长度 = 其余三条宽度之和", f"{r[2]} vs {3*win._bar_w}")
     lx, ly, ls, _ = win._lamp_rect
+    expected_w = ls + win._lamp_gap + win._bar_w
+    check(r[2] == expected_w,
+          "年度条长度 = 灯宽 + 灯间距 + 单条宽度",
+          f"{r[2]} vs {expected_w}")
     check(r[1] > ly + ls, "年度条位于 ONAIR 灯与三条的下方",
           f"y={r[1]}, 灯底={ly+ls}")
     check(ls == win._visual_h, "灯边长仍等于上方三条的视觉总高度",
           f"{ls} vs {win._visual_h}")
     check(r[0] == lx, "年度条左端与灯左对齐")
+    bars_right = win._bar_rects["weekly"][0] + win._bar_rects["weekly"][2]
+    check(r[0] + r[2] == bars_right,
+          "年度条右端与上方三条右缘对齐",
+          f"{r[0]+r[2]} vs {bars_right}")
+    check(r[2] < 3 * win._bar_w, "不再拉长到三条宽度之和",
+          f"{r[2]} vs {3*win._bar_w}")
+    check(win.width() == (win._hit_pad * 2 + win._margin * 2
+                          + ls + win._lamp_gap + win._bar_w),
+          "年度条不撑宽窗口（窗口宽仍等于上方区域）", str(win.width()))
 
     win.update_mimo(u, green.ahead)
     img = render(win)
@@ -206,9 +217,14 @@ def main() -> int:
           "关闭年度条后窗口变矮")
     check("MIMO:" not in hidden.toolTip(), "关闭后提示不含 MiMo 行")
 
-    span2 = BannerWindow(AppConfig.from_dict({"mimo_bar_span": 2}))
-    check(span2._mimo_rect[2] == 2 * span2._bar_w,
-          "长度倍数配置项即时生效")
+    narrower = BannerWindow(AppConfig.from_dict({"bar_width": 90}))
+    nr = narrower._mimo_rect
+    check(nr[2] == narrower._lamp_size + narrower._lamp_gap + narrower._bar_w
+          and nr[0] + nr[2] == (narrower._bar_rects["weekly"][0]
+                                + narrower._bar_rects["weekly"][2]),
+          "改变条宽后仍两端对齐（长度不依赖倍数配置）", str(nr))
+    check(not hasattr(AppConfig(), "mimo_bar_span"),
+          "配置模型已移除长度倍数项")
 
     # ================= 5. 设置对话框 =================
     print("\n=== 设置配置项 ===")
@@ -218,17 +234,16 @@ def main() -> int:
     dlg.ed_mimo_key.setText("tp-test-key")
     dlg.cb_mimo_cluster.setCurrentIndex(1)
     dlg.ck_mimo.setChecked(False)
-    dlg.sp_mimo_span.setValue(4)
     vals = dlg.collect_values()
     check(vals["mimo_api_key"] == "tp-test-key", "收集 MiMo API Key")
     check(vals["mimo_cluster"] == "sgp", "收集集群", vals["mimo_cluster"])
     check(vals["show_mimo_bar"] is False, "收集显隐开关")
-    check(vals["mimo_bar_span"] == 4, "收集长度倍数")
+    check("mimo_bar_span" not in vals, "不再收集长度倍数")
     dlg._on_apply()
     check(store.cfg.mimo_api_key == "tp-test-key"
           and store.cfg.mimo_cluster == "sgp"
-          and store.cfg.mimo_bar_span == 4,
-          "Apply 后写入配置")
+          and "mimo_bar_span" not in store._data,
+          "Apply 后写入配置且不残留长度倍数")
     dlg.load_from_config()
     check(dlg.ed_mimo_key.text() == "tp-test-key"
           and dlg.cb_mimo_cluster.currentData() == "sgp",

@@ -69,7 +69,7 @@ def main():
 
     # 5) 位置恢复
     w.restore_position([100, 120])
-    # 位置会被 _clamp_to_screen 按当前窗口宽度钳制（年度条让窗口更宽），
+    # 位置会被 _clamp_to_screen 按当前窗口宽度钳制（宽度由上方区域决定），
     # 因此断言「钳制后的合法位置」而非硬编码坐标。
     expect_x, expect_y = w._clamp_to_screen(100, 120)
     assert (w.x(), w.y()) == (expect_x, expect_y), (w.x(), w.y())
