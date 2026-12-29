@@ -137,36 +137,51 @@ def main() -> int:
           "闰年按实际秒数算 366 天，不写死 365",
           f"{leap.total_days:.2f}")
 
-    # ================= 3. 线性速度外推 =================
-    print("\n=== 平均速度线性外推天数差 ===")
-    # 绿例：每天用 total/1000，剩余可撑 900 天，日历只剩 265 天 -> 省 635 天
-    check(abs(green.pace_days - 635.0) < 0.01,
-          "省下的天数 = 剩余额度/平均速度 - 日历剩余天数",
-          f"{green.pace_days:.2f}")
-    check(progress_text(green) == "省 635.0 天", "提示文本：省 N 天",
+    # ================= 3. 线性速度口径的进度天数差 =================
+    print("\n=== 实际平均速度 vs 年度匀速预算 ===")
+    # 绿例：已用 10% -> 相当于匀速用到第 36.5 天，落后 63.5 天
+    check(abs(green.lead_days + 63.5) < 0.01,
+          "省下的天数 = 已过天数 - 已用比例×年度天数",
+          f"{green.lead_days:.2f}")
+    check(progress_text(green) == "省 63.5 天", "提示文本：省 N 天",
           progress_text(green))
-    # 黄例：每天用 total/200，剩余撑 100 天，日历剩 265 天 -> 超出 165 天
-    check(abs(yellow.pace_days + 165.0) < 0.01,
-          "超出天数 = 日历剩余 - 剩余额度/平均速度",
-          f"{yellow.pace_days:.2f}")
-    check(progress_text(yellow) == "超出预期 165.0 天",
+    # 黄例：已用 50% -> 相当于第 182.5 天，超前 82.5 天
+    check(abs(yellow.lead_days - 82.5) < 0.01,
+          "超前天数 = 已用比例×年度天数 - 已过天数",
+          f"{yellow.lead_days:.2f}")
+    check(progress_text(yellow) == "超出预期 82.5 天",
           "提示文本：超出预期 N 天", progress_text(yellow))
-    check(abs(equal.pace_days) < 0.01, "持平用例外推差接近 0",
-          f"{equal.pace_days:.4f}")
+    check(abs(equal.lead_days) < 0.01, "持平用例进度差接近 0",
+          f"{equal.lead_days:.4f}")
     check(progress_text(equal) == "与预期持平", "提示文本：与预期持平",
           progress_text(equal))
     zero = year_progress(parse_mimo_payload(payload(used=0)), at(100))
-    check(progress_text(zero) == "省 265.0 天",
-          "尚未消耗时按剩余天数给省下天数", progress_text(zero))
-    check(abs(green.lead_days + 63.5) < 0.01,
-          "进度天数差 = 年度天数×已用比例 - 已过天数",
-          f"{green.lead_days:.2f}")
+    check(progress_text(zero) == "省 100.0 天",
+          "尚未消耗时进度落后全部已过天数", progress_text(zero))
+    check(abs(float(green.speed_per_day / green.budget_per_day - 1)
+              * green.elapsed_days - green.lead_days) < 0.01,
+          "速度比×已过天数 与进度天数差一致")
+
+    # ---- 回归：低用量时不得出现「倒数放大」的几百天假数值 ----
+    # 用户实机数据 448,280,516 / 49,200,000,000 ≈ 0.911%，年度第 0.784 天。
+    # 旧口径 remaining/speed - days_left 会算成「超出预期 279 天」，
+    # 正确的线性口径应为「超出预期 2.5 天」。
+    real = year_progress(parse_mimo_payload(payload(
+        total=49_200_000_000, used=448_280_516)), at(0.784))
+    check(real is not None and 2.0 < real.lead_days < 3.0,
+          "低用量时天数差仅 2~3 天，不被倒数放大",
+          f"{real.lead_days:.2f}" if real else "None")
+    check(real is not None and progress_text(real) == "超出预期 2.5 天",
+          "真实数据提示文本正确",
+          progress_text(real) if real else "None")
+    check(real is not None and real.ahead is True and real.lead_days > 0,
+          "天数差符号与黄灯判据严格一致")
 
     u = mimo_to_usage(green_info := parse_mimo_payload(payload(used=36500000)),
                       green)
     check(abs(u.remaining_percent - 90.0) < 1e-9,
           "进度条仍按「满格=剩余100%」", str(u.remaining_percent))
-    check(u.detail == "省 635.0 天", "detail 承载天数差文本", str(u.detail))
+    check(u.detail == "省 63.5 天", "detail 承载天数差文本", str(u.detail))
     check(u.consumed == Decimal(36500000) and u.consumed_unit == "credits",
           "消耗量信号供 ONAIR 使用", str(u.consumed))
     check(u.reset_at is not None, "年度结束时间可作为重置时间")
@@ -209,7 +224,7 @@ def main() -> int:
     got = f"#{px.red():02x}{px.green():02x}{px.blue():02x}"
     check(got.lower() == MIMO_AHEAD_COLOR.lower(),
           "超前消耗时年度条为黄色", got)
-    check("MIMO:" in win.toolTip() and "超出预期 165.0 天" in win.toolTip(),
+    check("MIMO:" in win.toolTip() and "超出预期 82.5 天" in win.toolTip(),
           "hover 第四行显示 MiMo 与天数差", win.toolTip().splitlines()[-1])
 
     hidden = BannerWindow(AppConfig.from_dict({"show_mimo_bar": False}))

@@ -32,9 +32,19 @@
     已用比例 > 已过天数 / 年度总天数  -> 黄（超前消耗）
     否则                              -> 绿（节奏健康）
 
-天数差估算走「按当前平均消耗速度线性外推」：
-``速度 = 已用 Credits / 已过天数``，据此算出剩余额度还能撑多少天，
-再与距年度结束的天数相比，正数为「省 N 天」、负数为「超出预期 N 天」。
+天数差估算走「实际平均速度 vs 年度匀速预算」的线性口径::
+
+    预算速度 = total_credits / 年度总天数       # 匀速用完一年的每天额度
+    实际速度 = used_credits / 已过天数
+    进度天数差 = (实际速度 / 预算速度 - 1) × 已过天数
+               = 已用比例 × 年度总天数 - 已过天数
+
+即「当前用量相当于匀速用到年度第几天」减去「实际已过天数」：
+正数为「超出预期 N 天」、负数为「省 N 天」，与黄绿判据严格同号。
+
+注意不能用「剩余额度还能撑多少天 − 距年底天数」：该式等于
+``已过天数/已用比例 − 年度总天数``，与已用比例成**倒数**关系，
+额度只用了 1% 时会放大出几百天的假数值。
 """
 
 from __future__ import annotations
@@ -109,11 +119,11 @@ class MimoSnapshot:
 class YearProgress:
     """年度节奏评估结果。
 
-    ``pace_days`` 是**基于平均速度线性外推**的结果：
-    正值表示按当前速度到年底还能省下这么多天额度，
-    负值表示会提前这么多天把额度用光。
-    ``lead_days`` 是更直观的「进度提前天数」：当前已用量相当于
-    年度第几天，减去实际已过天数。
+    ``lead_days`` 是提示面板显示的**进度天数差**：当前已用量按年度匀速
+    预算折算相当于年度第几天，减去实际已过天数。正值 = 超前（超出预期），
+    负值 = 落后（省），与 ``ahead`` 严格同号。
+    ``speed_per_day`` / ``budget_per_day`` 分别是实际平均速度与年度匀速
+    预算（Credits/天），两者之比减 1 再乘已过天数即 ``lead_days``。
     """
 
     elapsed_days: float
@@ -121,10 +131,9 @@ class YearProgress:
     used_ratio: Decimal
     expected_ratio: Decimal
     ahead: bool
-    pace_days: float
     lead_days: float
     speed_per_day: Decimal
-    days_left: float
+    budget_per_day: Decimal
 
 
 # ---------------- 解析工具 ----------------
@@ -229,7 +238,6 @@ def year_progress(info: MimoPlanInfo,
         return None
     elapsed = (now - info.start_at).total_seconds() / _SECONDS_PER_DAY
     elapsed_days = max(0.0, min(total_days, elapsed))
-    days_left = max(0.0, total_days - elapsed_days)
 
     used_ratio = min(Decimal(1), max(Decimal(0),
                                     info.used_credits / info.total_credits))
@@ -239,15 +247,15 @@ def year_progress(info: MimoPlanInfo,
     # 把「恰好持平」误判成超前。
     ahead = float(used_ratio) > elapsed_days / total_days
 
-    # 平均速度（Credits/天）与线性外推
+    # 年度匀速预算与实际平均速度（Credits/天）
+    budget_per_day = info.total_credits / Decimal(str(total_days))
     speed = (info.used_credits / Decimal(str(elapsed_days))
              if elapsed_days > 0 else Decimal(0))
-    if speed > 0:
-        days_to_exhaust = float(info.remaining_credits / speed)
-        pace_days = days_to_exhaust - days_left
-    else:
-        # 尚未产生消耗：额度一点没动，等价于「省下全部剩余天数」
-        pace_days = days_left
+
+    # 进度天数差 = (实际速度/预算速度 - 1) × 已过天数
+    #            = 已用比例 × 年度总天数 - 已过天数
+    # 后一种写法与 used_ratio 同源、无除法放大，且和 ahead 的判据严格同号：
+    #   lead_days > 0  <=>  used_ratio > elapsed/total_days  <=>  黄
     lead_days = float(used_ratio) * total_days - elapsed_days
 
     return YearProgress(
@@ -256,26 +264,26 @@ def year_progress(info: MimoPlanInfo,
         used_ratio=used_ratio,
         expected_ratio=expected_ratio,
         ahead=ahead,
-        pace_days=pace_days,
         lead_days=lead_days,
         speed_per_day=speed,
-        days_left=days_left,
+        budget_per_day=budget_per_day,
     )
 
 
 def progress_text(prog: Optional[YearProgress]) -> str:
     """提示面板尾部的天数差文本。
 
-    ``pace_days < 0`` -> 「超出预期 N 天」（按当前速度提前 N 天用光）；
-    否则 -> 「省 N 天」。保留一位小数，与其余行的紧凑风格一致。
+    ``lead_days > 0`` -> 「超出预期 N 天」（消耗进度超前 N 天）；
+    ``lead_days < 0`` -> 「省 N 天」（进度落后 N 天，相当于省下 N 天用量）。
+    保留一位小数；±0.05 天（约 1.2 小时）内视作持平。
     """
     if prog is None:
         return "--"
-    days = prog.pace_days
-    if days < -0.05:
-        return f"超出预期 {abs(days):.1f} 天"
+    days = prog.lead_days
     if days > 0.05:
-        return f"省 {days:.1f} 天"
+        return f"超出预期 {days:.1f} 天"
+    if days < -0.05:
+        return f"省 {abs(days):.1f} 天"
     return "与预期持平"
 
 

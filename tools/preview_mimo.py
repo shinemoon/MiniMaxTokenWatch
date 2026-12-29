@@ -95,7 +95,7 @@ def main() -> int:
             p.drawText(tx, ty, ln)
             ty += 20
         p.setPen(QColor("#FFD28A"))
-        p.drawText(tx, ty + 6, f"年均速度外推：{progress_text(prog)}")
+        p.drawText(tx, ty + 6, f"进度天数差：{progress_text(prog)}")
         y += 180
 
     p.setFont(body_font)
