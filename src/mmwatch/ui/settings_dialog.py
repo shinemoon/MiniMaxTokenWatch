@@ -178,14 +178,14 @@ class SettingsDialog(QDialog):
         form.addRow(self.ck_interval)
         self.ck_weekly = QCheckBox("显示每周窗口进度条")
         form.addRow(self.ck_weekly)
-        self.ck_mimo = QCheckBox("显示 MiMo 年度额度条（底部长条）")
+        self.ck_mimo = QCheckBox("显示 MiMo 年度额度条（底部横条）")
         form.addRow(self.ck_mimo)
 
         tip = QLabel(
             "进度条本身即全部常驻信息。满格代表额度充足，\n"
             "消耗时从右向左变短；鼠标悬停可看到剩余百分比与重置倒计时。\n"
             "左侧 ONAIR 灯在两次检测之间检测到任意一条有消耗时亮起橙色；\n"
-            "底部 MiMo 年度条按年度节奏显示黄（超前）/绿（健康）两色。"
+            "底部 MiMo 年度条左与灯对齐、右与三条对齐，按年度节奏显示黄/绿两色。"
         )
         tip.setWordWrap(True)
         tip.setStyleSheet("color: #6B7280; font-size: 11px;")
